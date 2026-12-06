@@ -9,15 +9,6 @@ import (
 	"github.com/gocql/gocql"
 )
 
-// Tabela je napravljena po upitu koji se izvrsava ("query-driven" dizajn,
-// kako se radi u wide-column bazama): uvek se citaju notifikacije JEDNOG
-// korisnika, najnovije prve.
-//
-//   - user_id je particioni kljuc: sve notifikacije korisnika su na istom cvoru
-//   - created_at + notification_id su klasterujuce kolone: unutar particije
-//     redovi su vec sortirani od najnovijeg, pa nije potreban ORDER BY
-//   - user_id je TEXT jer je ID korisnika Mongo ObjectID (24 heks znaka) iz
-//     Users servisa, a ne UUID
 const createKeyspaceCQL = `CREATE KEYSPACE IF NOT EXISTS %s
   WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}`
 

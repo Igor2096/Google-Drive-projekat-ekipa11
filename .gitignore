@@ -19,3 +19,5 @@ Thumbs.db
 
 # Lokalni sadrzaj otpremljenih datoteka (Files servis)
 backend/files-service/data/
+
+certs/

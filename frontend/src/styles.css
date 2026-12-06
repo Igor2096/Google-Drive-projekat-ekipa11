@@ -275,3 +275,56 @@ a { color: inherit; text-decoration: none; }
 .details-list dt { color: var(--muted); }
 .details-list dd { margin: 0; overflow-wrap: anywhere; }
 .details-list .checksum { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+
+
+/* ---------- pregled tekstualnih datoteka ---------- */
+
+.text-preview-dialog {
+  width: 760px;
+  max-width: calc(100vw - 32px);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.text-preview-content {
+  min-height: 200px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 16px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafd;
+  color: var(--text);
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-error {
+  color: var(--danger);
+  padding: 20px 0;
+}
+
+/* ---------- pregled slika ---------- */
+.image-preview-dialog {
+  width: 850px;
+  max-width: calc(100vw - 32px);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.image-preview-content {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  margin: 0 auto;
+  border-radius: 8px;
+}

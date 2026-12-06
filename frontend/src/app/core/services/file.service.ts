@@ -31,6 +31,12 @@ export class FileService {
   verify(fileId: string): Observable<IntegrityResult> {
     return this.http.get<IntegrityResult>(`${this.baseUrl}/${encodeURIComponent(fileId)}/verify`);
   }
+  download(fileId: string): Observable<Blob> {
+    return this.http.get(
+      `${this.baseUrl}/${encodeURIComponent(fileId)}/download`,
+      { responseType: 'blob' }
+      );
+  }
 }
 
 /**

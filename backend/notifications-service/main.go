@@ -1,12 +1,3 @@
-// Notifications servis - cuva notifikacije korisnika u Cassandri (wide-column)
-// i vraca ih prijavljenom korisniku (zahtev 1.7).
-//
-// Pokretanje:
-//
-//	notifications-service              -> HTTP servis
-//	notifications-service -seed <ID>   -> upise probne notifikacije za korisnika
-//	                                      sa datim ID-jem i izadje ("rucno
-//	                                      popunjavanje baze" za ocenu 6)
 package main
 
 import (
@@ -29,6 +20,11 @@ type config struct {
 	CassandraHost string
 	CassandraPort int
 	Keyspace      string
+
+	// TLS konfiguracija
+	TLSEnabled  bool
+	TLSCertFile string
+	TLSKeyFile  string
 }
 
 func loadConfig() (config, error) {
@@ -36,11 +32,16 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, errors.New("CASSANDRA_PORT mora biti broj")
 	}
+
 	return config{
 		Port:          getEnv("NOTIFICATIONS_SERVICE_PORT", "8083"),
 		CassandraHost: getEnv("CASSANDRA_HOST", "localhost"),
 		CassandraPort: port,
 		Keyspace:      getEnv("CASSANDRA_KEYSPACE", "notifications_db"),
+
+		TLSEnabled:  getEnv("TLS_ENABLED", "false") == "true",
+		TLSCertFile: getEnv("TLS_CERT_FILE", "/certs/notifications.crt"),
+		TLSKeyFile:  getEnv("TLS_KEY_FILE", "/certs/notifications.key"),
 	}, nil
 }
 
@@ -52,11 +53,13 @@ func getEnv(key, fallback string) string {
 }
 
 func main() {
-	seedUser := flag.String("seed", "", "ID korisnika (Mongo ObjectID) za koga se upisuju probne notifikacije")
+	seedUser := flag.String(
+		"seed",
+		"",
+		"ID korisnika (Mongo ObjectID) za koga se upisuju probne notifikacije",
+	)
 	flag.Parse()
 
-	// Lokalni rad (go run) cita .env iz korena projekta; u Docker-u ga nema
-	// i promenljive dolaze iz docker-compose.yml.
 	_ = godotenv.Load("../../.env")
 
 	cfg, err := loadConfig()
@@ -69,22 +72,27 @@ func main() {
 		log.Fatalf("Cassandra nije dostupna: %v", err)
 	}
 	defer session.Close()
+
 	store := &cassandraStore{session: session}
 
 	if *seedUser != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+
 		if err := seedNotifications(ctx, store, *seedUser); err != nil {
 			log.Fatalf("seed nije uspeo: %v", err)
 		}
+
 		log.Printf("upisane probne notifikacije za korisnika %s", *seedUser)
 		return
 	}
 
 	mux := http.NewServeMux()
+
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
+
 	mux.Handle("/notifications", notificationsHandler(store))
 
 	srv := &http.Server{
@@ -97,7 +105,18 @@ func main() {
 
 	go func() {
 		log.Printf("Notifications servis slusa na portu %s", cfg.Port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+
+		var err error
+
+		if cfg.TLSEnabled {
+			log.Println("Notifications servis pokrece HTTPS")
+			err = srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			log.Println("Notifications servis pokrece HTTP")
+			err = srv.ListenAndServe()
+		}
+
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}
 	}()
@@ -105,7 +124,9 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
 	_ = srv.Shutdown(ctx)
 }

@@ -1,9 +1,10 @@
+
 services:
   mongodb:
     image: mongo:8
     container_name: google-drive-mongodb
     ports:
-      - "27017:27017" # samo za Compass pri razvoju
+      - "27017:27017"
     volumes:
       - mongodb_data:/data/db
 
@@ -11,7 +12,7 @@ services:
     image: axllent/mailpit:v1.27
     container_name: google-drive-mailpit
     ports:
-      - "8025:8025" # web interfejs za pregled poslatih mejlova
+      - "8025:8025"
 
   cassandra:
     image: cassandra:5
@@ -20,18 +21,12 @@ services:
       - "9042:9042"
     volumes:
       - cassandra_data:/var/lib/cassandra
-    # Cassandri treba i do minut da proradi; servisi koji zavise od nje
-    # cekaju dok ova provera ne prodje.
     healthcheck:
       test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' > /dev/null 2>&1"]
       interval: 10s
       timeout: 10s
       retries: 20
       start_period: 40s
-
-  # Mikroservisi NEMAJU objavljene portove (samo "expose"): do njih se stize
-  # iskljucivo kroz API gateway (2.2). Inace bi svako mogao da ih gadja
-  # direktno sa izmisljenim X-User-ID i zaobidje proveru tokena (2.17).
 
   users-service:
     build:
@@ -54,17 +49,22 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-noreply@google-drive.local}
-      # Linkovi u mejlovima (potvrda naloga, reset lozinke, magicni link) vode
-      # na KLIJENTSKU aplikaciju, koja zatim poziva API kroz gateway.
       APP_BASE_URL: ${FRONTEND_URL:-http://localhost:4200}
       MAGIC_LINK_TTL_MINUTES: ${MAGIC_LINK_TTL_MINUTES:-15}
       PASSWORD_CHANGE_MIN_AGE_HOURS: ${PASSWORD_CHANGE_MIN_AGE_HOURS:-24}
       PASSWORD_RESET_TTL_MINUTES: ${PASSWORD_RESET_TTL_MINUTES:-30}
       PASSWORD_MAX_AGE_DAYS: ${PASSWORD_MAX_AGE_DAYS:-60}
       PASSWORD_MAX_AGE_MINUTES: ${PASSWORD_MAX_AGE_MINUTES:-}
+      TLS_ENABLED: "true"
+      TLS_CERT_FILE: /certs/users.crt
+      TLS_KEY_FILE: /certs/users.key
+    volumes:
+      - ./certs/users.crt:/certs/users.crt:ro
+      - ./certs/users.key:/certs/users.key:ro
     depends_on:
       - mongodb
       - mailpit
+    restart: unless-stopped
 
   files-service:
     build: ./backend/files-service
@@ -73,17 +73,25 @@ services:
       - "8082"
     environment:
       FILES_SERVICE_PORT: 8082
-      USERS_SERVICE_URL: http://users-service:8081
+      USERS_SERVICE_URL: https://users-service:8081
       MONGO_URI: ${MONGO_URI:-mongodb://mongodb:27017}
       FILES_DB_NAME: ${FILES_DB_NAME:-files_db}
       STORAGE_PATH: /data/files
       MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-52428800}
       ALLOWED_FILE_TYPES: ${ALLOWED_FILE_TYPES:-}
+      TLS_ENABLED: "true"
+      TLS_CERT_FILE: /certs/files.crt
+      TLS_KEY_FILE: /certs/files.key
+      TLS_CA_FILE: /certs/ca.crt
     volumes:
       - files_data:/data/files
+      - ./certs/files.crt:/certs/files.crt:ro
+      - ./certs/files.key:/certs/files.key:ro
+      - ./certs/ca.crt:/certs/ca.crt:ro
     depends_on:
       - mongodb
       - users-service
+    restart: unless-stopped
 
   notifications-service:
     build:
@@ -96,6 +104,12 @@ services:
       NOTIFICATIONS_SERVICE_PORT: 8083
       CASSANDRA_HOST: cassandra
       CASSANDRA_PORT: ${CASSANDRA_PORT:-9042}
+      TLS_ENABLED: "true"
+      TLS_CERT_FILE: /certs/notifications.crt
+      TLS_KEY_FILE: /certs/notifications.key
+    volumes:
+      - ./certs/notifications.crt:/certs/notifications.crt:ro
+      - ./certs/notifications.key:/certs/notifications.key:ro
     depends_on:
       cassandra:
         condition: service_healthy
@@ -110,22 +124,25 @@ services:
       - "${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
     environment:
       GATEWAY_PORT: ${GATEWAY_PORT:-8080}
-      USERS_SERVICE_URL: http://users-service:8081
-      FILES_SERVICE_URL: http://files-service:8082
-      NOTIFICATIONS_SERVICE_URL: http://notifications-service:8083
+      USERS_SERVICE_URL: https://users-service:8081
+      FILES_SERVICE_URL: https://files-service:8082
+      NOTIFICATIONS_SERVICE_URL: https://notifications-service:8083
       JWT_SECRET: ${JWT_SECRET}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:4200}
       RATE_LIMIT_PER_SECOND: ${RATE_LIMIT_PER_SECOND:-10}
       RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-30}
       TLS_ENABLED: ${TLS_ENABLED:-true}
-      TLS_CERT_FILE: /certs/gateway.crt
-      TLS_KEY_FILE: /certs/gateway.key
+      TLS_CERT_FILE: /gateway-certs/gateway.crt
+      TLS_KEY_FILE: /gateway-certs/gateway.key
+      TLS_CA_FILE: /certs/ca.crt
     volumes:
-      - gateway_certs:/certs # samopotpisan sertifikat, pravi se pri prvom pokretanju
+      - gateway_certs:/gateway-certs
+      - ./certs/ca.crt:/certs/ca.crt:ro
     depends_on:
       - users-service
       - files-service
       - notifications-service
+    restart: unless-stopped
 
 volumes:
   mongodb_data:

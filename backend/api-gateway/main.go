@@ -1,13 +1,8 @@
-// API gateway - jedina ulazna tacka u sistem (zahtev 2.2).
-//
-// Odgovornosti:
-//   - prosledjuje zahteve odgovarajucem mikroservisu
-//   - proverava JWT i iz njega postavlja X-User-ID / X-User-Role (2.17)
-//   - ogranicava broj zahteva po korisniku, zastita od DoS-a (2.17)
-//   - HTTPS prema klijentskoj aplikaciji (2.19)
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -32,6 +27,7 @@ type config struct {
 	TLSEnabled       bool
 	TLSCertFile      string
 	TLSKeyFile       string
+	TLSCAFile        string
 }
 
 func loadConfig() config {
@@ -44,14 +40,18 @@ func loadConfig() config {
 		AllowedOrigins:   splitList(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:4200")),
 		RatePerSecond:    getFloat("RATE_LIMIT_PER_SECOND", 10),
 		RateBurst:        getFloat("RATE_LIMIT_BURST", 30),
-		TLSEnabled:       getEnv("TLS_ENABLED", "false") == "true",
-		TLSCertFile:      getEnv("TLS_CERT_FILE", "certs/gateway.crt"),
-		TLSKeyFile:       getEnv("TLS_KEY_FILE", "certs/gateway.key"),
+
+		// TLS prema browseru
+		TLSEnabled:  getEnv("TLS_ENABLED", "false") == "true",
+		TLSCertFile: getEnv("TLS_CERT_FILE", "certs/gateway.crt"),
+		TLSKeyFile:  getEnv("TLS_KEY_FILE", "certs/gateway.key"),
+
+		// CA za proveru internih mikroservisa
+		TLSCAFile: getEnv("TLS_CA_FILE", "/certs/ca.crt"),
 	}
 }
 
 func main() {
-	// Lokalni rad (go run) cita .env iz korena projekta; u Docker-u ga nema.
 	_ = godotenv.Load("../../.env")
 	cfg := loadConfig()
 
@@ -60,12 +60,10 @@ func main() {
 	handler = corsMiddleware(cfg.AllowedOrigins, handler)
 
 	srv := &http.Server{
-		Addr:    ":" + cfg.Port,
-		Handler: handler,
-		// Vremenska ogranicenja su takodje zastita od DoS-a: bez njih spor
-		// klijent (npr. "Slowloris") moze beskonacno da drzi konekcije otvorene.
+		Addr:              ":" + cfg.Port,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       2 * time.Minute, // otpremanje vecih datoteka
+		ReadTimeout:       2 * time.Minute,
 		WriteTimeout:      2 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -74,6 +72,7 @@ func main() {
 		if err := ensureCertificate(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
 			log.Fatalf("TLS sertifikat: %v", err)
 		}
+
 		log.Printf("API gateway slusa na https://localhost:%s", cfg.Port)
 		log.Fatal(srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile))
 	}
@@ -85,19 +84,14 @@ func main() {
 // newRouter povezuje javne i zasticene rute sa servisima.
 func newRouter(cfg config) http.Handler {
 	mux := http.NewServeMux()
+
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("API gateway radi"))
 	})
 
-	users := createProxy(cfg.UsersURL, "/api/users")
+	users := createProxy(cfg.UsersURL, "/api/users", cfg.TLSCAFile)
 
-	// Javne rute Users servisa: registracija, potvrda mejla, prijava, OTP,
-	// reset lozinke i magicni link. Sve sto nije navedeno ispod je javno.
 	mux.Handle("/api/users/", users)
-
-	// Kvota korisnika: samo CITANJE. Upis zauzeca (POST /users/{id}/storage)
-	// sme da pozove iskljucivo Files servis iznutra; da je propusten ovde,
-	// korisnik bi sam sebi mogao da "obrise" zauzeto skladiste.
 	mux.Handle("/api/users/users/", onlyMethod(http.MethodGet, authMiddleware(cfg.JWTSecret, users)))
 
 	quotaRequests := authMiddleware(cfg.JWTSecret, users)
@@ -110,26 +104,67 @@ func newRouter(cfg config) http.Handler {
 	mux.Handle("/api/users/admin/quota-requests", admin)
 	mux.Handle("/api/users/admin/quota-requests/", admin)
 
-	mux.Handle("/api/files/", authMiddleware(cfg.JWTSecret, createProxy(cfg.FilesURL, "/api/files")))
-	mux.Handle("/api/notifications/", authMiddleware(cfg.JWTSecret, createProxy(cfg.NotificationsURL, "/api/notifications")))
+	mux.Handle(
+		"/api/files/",
+		authMiddleware(
+			cfg.JWTSecret,
+			createProxy(cfg.FilesURL, "/api/files", cfg.TLSCAFile),
+		),
+	)
+
+	mux.Handle(
+		"/api/notifications/",
+		authMiddleware(
+			cfg.JWTSecret,
+			createProxy(cfg.NotificationsURL, "/api/notifications", cfg.TLSCAFile),
+		),
+	)
 
 	return mux
 }
 
-func createProxy(serviceURL, prefix string) http.Handler {
+// createProxy pravi proxy ka mikroservisu.
+// Ako servis koristi HTTPS, proverava njegov sertifikat preko internog CA.
+func createProxy(serviceURL, prefix, caFile string) http.Handler {
 	target, err := url.Parse(serviceURL)
 	if err != nil {
 		log.Fatalf("neispravan URL servisa %q: %v", serviceURL, err)
 	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+
+	if target.Scheme == "https" {
+		caCert, err := os.ReadFile(caFile)
+		if err != nil {
+			log.Fatalf("ne mogu da procitam CA sertifikat %q: %v", caFile, err)
+		}
+
+		rootCAs, err := x509.SystemCertPool()
+		if err != nil || rootCAs == nil {
+			rootCAs = x509.NewCertPool()
+		}
+
+		if ok := rootCAs.AppendCertsFromPEM(caCert); !ok {
+			log.Fatalf("CA fajl %q ne sadrzi ispravan sertifikat", caFile)
+		}
+
+		transport.TLSClientConfig = &tls.Config{
+			RootCAs:    rootCAs,
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = transport
+
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		log.Printf("servis %s nije dostupan: %v", target.Host, err)
 		http.Error(w, "Servis trenutno nije dostupan", http.StatusBadGateway)
 	}
+
 	return http.StripPrefix(prefix, proxy)
 }
 
-// onlyMethod propusta samo jedan HTTP metod.
 func onlyMethod(method string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method {
@@ -146,6 +181,7 @@ func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 	for _, o := range allowedOrigins {
 		allowed[o] = true
 	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); allowed[origin] {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
@@ -153,10 +189,12 @@ func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		}
+
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -185,10 +223,12 @@ func getFloat(key string, fallback float64) float64 {
 
 func splitList(s string) []string {
 	var out []string
+
 	for _, part := range strings.Split(s, ",") {
 		if part = strings.TrimSpace(part); part != "" {
 			out = append(out, part)
 		}
 	}
+
 	return out
 }

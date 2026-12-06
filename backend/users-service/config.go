@@ -22,6 +22,11 @@ type Config struct {
 	MagicLinkValidity        time.Duration
 	JWTSecret                string
 	Mail                     MailConfig
+
+	// TLS konfiguracija
+	TLSEnabled  bool
+	TLSCertFile string
+	TLSKeyFile  string
 }
 
 func LoadConfig() (Config, error) {
@@ -61,6 +66,7 @@ func LoadConfig() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+
 	return Config{
 		Port:                     getEnv("PORT", "8081"),
 		MongoURI:                 getEnv("MONGO_URI", "mongodb://localhost:27017"),
@@ -82,6 +88,11 @@ func LoadConfig() (Config, error) {
 			From:     getEnv("SMTP_FROM", "noreply@google-drive.local"),
 			AppURL:   getEnv("APP_BASE_URL", "http://localhost:4200"),
 		},
+
+		// TLS vrednosti
+		TLSEnabled:  getEnv("TLS_ENABLED", "false") == "true",
+		TLSCertFile: getEnv("TLS_CERT_FILE", "/certs/users.crt"),
+		TLSKeyFile:  getEnv("TLS_KEY_FILE", "/certs/users.key"),
 	}, nil
 }
 

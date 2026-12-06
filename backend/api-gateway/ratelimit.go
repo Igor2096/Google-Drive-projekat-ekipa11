@@ -56,7 +56,6 @@ func (l *rateLimiter) allow(key string) bool {
 	return true
 }
 
-// cleanup brise kofe koje dugo nisu koriscene, da mapa ne raste unedogled.
 func (l *rateLimiter) cleanup() {
 	for range time.Tick(time.Minute) {
 		l.mu.Lock()

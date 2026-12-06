@@ -1,3 +1,4 @@
+
 import { DatePipe } from '@angular/common';
 import { Component, ElementRef, HostListener, computed, effect, inject, input, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
@@ -12,6 +13,7 @@ import { NameDialog } from '../../shared/components/name-dialog/name-dialog';
 import { FileSizePipe } from '../../shared/pipes/file-size.pipe';
 
 type ViewMode = 'grid' | 'list';
+
 type ContextMenu =
   | { kind: 'folder'; folder: Folder; x: number; y: number }
   | { kind: 'file'; file: DriveFile; x: number; y: number };
@@ -31,6 +33,7 @@ export class DrivePage {
   protected readonly state = inject(DriveStateService);
 
   private readonly fileInput = viewChild.required<ElementRef<HTMLInputElement>>('fileInput');
+
   /** null = nova datoteka; inace = nova verzija te datoteke */
   private versionTarget: DriveFile | null = null;
 
@@ -49,6 +52,18 @@ export class DrivePage {
   protected readonly details = signal<DriveFile | null>(null);
   protected readonly busy = signal(false);
 
+    // --- pregled tekstualne datoteke (1.9) ---
+  protected readonly previewFile = signal<DriveFile | null>(null);
+  protected readonly previewContent = signal('');
+  protected readonly previewLoading = signal(false);
+  protected readonly previewError = signal<string | null>(null);  
+
+    // --- pregled slike (1.9) ---
+  protected readonly imagePreviewUrl = signal<string | null>(null);
+  protected readonly imagePreviewFile = signal<DriveFile | null>(null);
+  protected readonly imagePreviewLoading = signal(false);
+  protected readonly imagePreviewError = signal<string | null>(null);
+
   protected readonly isEmpty = computed(() => {
     const c = this.contents();
     return !!c && c.folders.length === 0 && c.files.length === 0;
@@ -57,7 +72,11 @@ export class DrivePage {
   constructor() {
     // Svaka promena foldera u ruti ili "reload" ponovo ucitava sadrzaj.
     // switchMap otkazuje prethodni zahtev ako korisnik brzo klikce.
-    const request = computed(() => ({ id: this.id() ?? null, tick: this.state.reloadTick() }));
+    const request = computed(() => ({
+      id: this.id() ?? null,
+      tick: this.state.reloadTick(),
+    }));
+
     toObservable(request)
       .pipe(
         tap(({ id }) => {
@@ -101,18 +120,53 @@ export class DrivePage {
     this.selectedId.set(id);
   }
 
+  // --- pozicioniranje kontekstnog menija ---
+
+  private getMenuPosition(event: MouseEvent, menuHeight: number) {
+    const menuWidth = 240;
+    const margin = 8;
+
+    const x = Math.max(
+      margin,
+      Math.min(event.clientX, window.innerWidth - menuWidth - margin),
+    );
+
+    const y = Math.max(
+      margin,
+      Math.min(event.clientY, window.innerHeight - menuHeight - margin),
+    );
+
+    return { x, y };
+  }
+
   protected openFolderMenu(folder: Folder, event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
+
     this.selectedId.set(folder.id);
-    this.menu.set({ kind: 'folder', folder, x: event.clientX, y: event.clientY });
+
+    const position = this.getMenuPosition(event, 110);
+
+    this.menu.set({
+      kind: 'folder',
+      folder,
+      ...position,
+    });
   }
 
   protected openFileMenu(file: DriveFile, event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
+
     this.selectedId.set(file.id);
-    this.menu.set({ kind: 'file', file, x: event.clientX, y: event.clientY });
+
+    const position = this.getMenuPosition(event, 240);
+
+    this.menu.set({
+      kind: 'file',
+      file,
+      ...position,
+    });
   }
 
   @HostListener('document:click')
@@ -139,27 +193,40 @@ export class DrivePage {
   protected startRenameFolder(folder: Folder) {
     this.menu.set(null);
     this.renameError.set(null);
-    this.renaming.set({ kind: 'folder', id: folder.id, name: folder.name });
+    this.renaming.set({
+      kind: 'folder',
+      id: folder.id,
+      name: folder.name,
+    });
   }
 
   protected startRenameFile(file: DriveFile) {
     this.menu.set(null);
     this.renameError.set(null);
-    this.renaming.set({ kind: 'file', id: file.id, name: file.name });
+    this.renaming.set({
+      kind: 'file',
+      id: file.id,
+      name: file.name,
+    });
   }
 
   protected confirmRename(name: string) {
     const target = this.renaming();
+
     if (!target) return;
+
     if (name === target.name) {
       this.renaming.set(null);
       return;
     }
+
     this.renameBusy.set(true);
+
     const request: Observable<{ name: string }> =
       target.kind === 'folder'
         ? this.folderService.rename(target.id, name)
         : this.fileService.rename(target.id, name);
+
     request.subscribe({
       next: (updated) => {
         this.renameBusy.set(false);
@@ -185,17 +252,19 @@ export class DrivePage {
   protected chooseNewVersion(file: DriveFile) {
     this.menu.set(null);
     this.versionTarget = file;
-    // Poziva se direktno iz klika - inace browser blokira prozor za izbor fajla.
     this.fileInput().nativeElement.click();
   }
 
   protected onFileChosen(event: Event) {
     const input = event.target as HTMLInputElement;
     const chosen = input.files?.[0];
+
     input.value = '';
+
     if (!chosen) return;
 
     const problem = validateUpload(chosen);
+
     if (problem) {
       this.state.showToast(problem);
       return;
@@ -203,6 +272,7 @@ export class DrivePage {
 
     const target = this.versionTarget;
     this.busy.set(true);
+
     const request = target
       ? this.fileService.uploadNewVersion(target.id, chosen)
       : this.fileService.upload(chosen, this.state.currentFolderId());
@@ -210,11 +280,13 @@ export class DrivePage {
     request.subscribe({
       next: (file) => {
         this.busy.set(false);
+
         this.state.showToast(
           target
             ? `Otpremljena je verzija ${file.version} datoteke „${file.name}".`
             : `Datoteka „${file.name}" je otpremljena.`,
         );
+
         this.state.requestReload();
       },
       error: (err) => {
@@ -228,6 +300,7 @@ export class DrivePage {
 
   protected verify(file: DriveFile) {
     this.menu.set(null);
+
     this.fileService.verify(file.id).subscribe({
       next: (result) =>
         this.state.showToast(
@@ -235,13 +308,125 @@ export class DrivePage {
             ? `Integritet potvrđen: „${file.name}" nije menjana.`
             : `UPOZORENJE: sadržaj „${file.name}" se ne poklapa sa zabeleženim otiskom!`,
         ),
-      error: (err) => this.state.showToast(`Provera nije uspela: ${errorMessage(err)}`),
+      error: (err) =>
+        this.state.showToast(`Provera nije uspela: ${errorMessage(err)}`),
     });
   }
 
   protected showDetails(file: DriveFile) {
     this.menu.set(null);
     this.details.set(file);
+  }
+
+    // --- pregled tekstualne datoteke (1.9) ---
+
+  protected isTextFile(file: DriveFile): boolean {
+    return (
+      file.mimeType.startsWith('text/') ||
+      /\.(txt|md|csv|log)$/i.test(file.name)
+    );
+  }
+
+  protected previewText(file: DriveFile) {
+    this.menu.set(null);
+    this.previewFile.set(file);
+    this.previewContent.set('');
+    this.previewError.set(null);
+    this.previewLoading.set(true);
+
+    this.fileService.download(file.id).subscribe({
+      next: (blob) => {
+        blob.text()
+          .then((text) => {
+            this.previewContent.set(text);
+            this.previewLoading.set(false);
+          })
+          .catch(() => {
+            this.previewError.set('Nije moguće pročitati sadržaj datoteke.');
+            this.previewLoading.set(false);
+          });
+      },
+      error: (err) => {
+        this.previewError.set(errorMessage(err));
+        this.previewLoading.set(false);
+      },
+    });
+  }
+
+  protected closePreview() {
+    this.previewFile.set(null);
+    this.previewContent.set('');
+    this.previewError.set(null);
+  }
+
+    // --- pregled slike (1.9) ---
+
+  protected isImageFile(file: DriveFile): boolean {
+    return file.mimeType.startsWith('image/');
+  }
+
+  protected previewImage(file: DriveFile) {
+    this.menu.set(null);
+
+    this.imagePreviewFile.set(file);
+    this.imagePreviewUrl.set(null);
+    this.imagePreviewError.set(null);
+    this.imagePreviewLoading.set(true);
+
+    this.fileService.download(file.id).subscribe({
+      next: (blob) => {
+        const url = URL.createObjectURL(blob);
+        this.imagePreviewUrl.set(url);
+        this.imagePreviewLoading.set(false);
+      },
+      error: (err) => {
+        this.imagePreviewError.set(errorMessage(err));
+        this.imagePreviewLoading.set(false);
+      },
+    });
+  }
+
+  protected closeImagePreview() {
+    const url = this.imagePreviewUrl();
+
+    if (url) {
+      URL.revokeObjectURL(url);
+    }
+
+    this.imagePreviewUrl.set(null);
+    this.imagePreviewFile.set(null);
+    this.imagePreviewError.set(null);
+    this.imagePreviewLoading.set(false);
+  }
+
+  // --- preuzimanje datoteke (1.9) ---
+
+  protected downloadFile(file: DriveFile) {
+    this.menu.set(null);
+
+    this.fileService.download(file.id).subscribe({
+      next: (blob) => {
+        const url = URL.createObjectURL(blob);
+
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = file.name;
+
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+
+        // Oslobađamo URL nakon što browser započne preuzimanje.
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+        this.state.showToast(`Datoteka „${file.name}" je preuzeta.`);
+      },
+      error: (err) => {
+        this.state.showToast(
+          `Preuzimanje nije uspelo: ${errorMessage(err)}`,
+        );
+      },
+    });
   }
 
   protected fileIcon(file: DriveFile) {

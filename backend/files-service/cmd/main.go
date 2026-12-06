@@ -45,13 +45,21 @@ func main() {
 
 	folderRepo := repository.NewFolderRepository(database, cfg.DBTimeout)
 	fileRepo := repository.NewFileRepository(database, cfg.DBTimeout)
-	usersClient := users.NewClient(cfg.UsersServiceURL, cfg.UsersTimeout)
+
+	usersClient, err := users.NewClient(
+		cfg.UsersServiceURL,
+		cfg.UsersTimeout,
+		cfg.TLSCAFile,
+	)
+	if err != nil {
+		log.Fatalf("kreiranje Users HTTP klijenta: %v", err)
+	}
+
 	log.Printf("kvota se proverava kod Users servisa na %s", cfg.UsersServiceURL)
 
 	folderSvc := service.NewFolderService(folderRepo, fileRepo)
 	fileSvc := service.NewFileService(folderRepo, fileRepo, fileStore, usersClient, cfg.AllowedTypes)
 
-	// Rute koje zahtevaju korisnika
 	api := http.NewServeMux()
 	handler.NewFolderHandler(folderSvc).Register(api)
 	handler.NewFileHandler(fileSvc, cfg.MaxUploadSize).Register(api)
@@ -64,24 +72,35 @@ func main() {
 	root.Handle("/", middleware.Auth(api))
 
 	srv := &http.Server{
-		Addr:    ":" + cfg.Port,
-		Handler: middleware.Logging(root), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              ":" + cfg.Port,
+		Handler:           middleware.Logging(root),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {
 		log.Printf("files-service slusa na portu %s", cfg.Port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+
+		var err error
+		if cfg.TLSEnabled {
+			log.Println("Files servis pokrece HTTPS")
+			err = srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			log.Println("Files servis pokrece HTTP")
+			err = srv.ListenAndServe()
+		}
+
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}
 	}()
 
-	// Graceful shutdown (Ctrl+C / docker stop)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
+
 	log.Println("gasim servis...")
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()

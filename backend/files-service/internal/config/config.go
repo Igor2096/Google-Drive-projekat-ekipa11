@@ -1,5 +1,4 @@
-// Package config cita konfiguraciju iz environment promenljivih (zahtev 2.4).
-// Nista od ovoga nije zakucano u kod - samo podrazumevane vrednosti za lokalni rad.
+// Package config cita konfiguraciju iz environment promenljivih.
 package config
 
 import (
@@ -10,16 +9,22 @@ import (
 )
 
 type Config struct {
-	Port            string        // port na kom servis slusa
-	MongoURI        string        // npr. mongodb://mongodb:27017
-	MongoDB         string        // ime baze za files servis
-	AllowedOrigins  []string      // CORS (Angular dev server dok nema gateway-a)
-	DBTimeout       time.Duration // timeout za pojedinacnu operaciju nad bazom
-	StoragePath     string        // gde se cuva sadrzaj datoteka
-	MaxUploadSize   int64         // najveca dozvoljena velicina jednog zahteva za otpremanje
-	UsersServiceURL string        // adresa Users servisa (provera kvote, T-23)
-	UsersTimeout    time.Duration // koliko se ceka odgovor Users servisa
-	AllowedTypes    []string      // bela lista MIME tipova; prazno = podrazumevana lista u kodu
+	Port            string
+	MongoURI        string
+	MongoDB         string
+	AllowedOrigins  []string
+	DBTimeout       time.Duration
+	StoragePath     string
+	MaxUploadSize   int64
+	UsersServiceURL string
+	UsersTimeout    time.Duration
+	AllowedTypes    []string
+
+	// TLS konfiguracija
+	TLSEnabled  bool
+	TLSCertFile string
+	TLSKeyFile  string
+	TLSCAFile   string
 }
 
 func Load() Config {
@@ -30,12 +35,17 @@ func Load() Config {
 		AllowedOrigins: strings.Split(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:4200"), ","),
 		DBTimeout:      getDuration("DB_TIMEOUT", 5*time.Second),
 		StoragePath:    getEnv("STORAGE_PATH", "./data/files"),
-		MaxUploadSize:  getBytes("MAX_UPLOAD_SIZE", 50<<20), // 50 MB
-		// Servis-ka-servisu se ide direktno, ne kroz gateway: gateway trazi
-		// JWT korisnika, a Files servis nema korisnikov token.
+		MaxUploadSize:  getBytes("MAX_UPLOAD_SIZE", 50<<20),
+
 		UsersServiceURL: getEnv("USERS_SERVICE_URL", "http://localhost:8081"),
 		UsersTimeout:    getDuration("USERS_TIMEOUT", 3*time.Second),
 		AllowedTypes:    splitNonEmpty(getEnv("ALLOWED_FILE_TYPES", "")),
+
+		// TLS vrednosti
+		TLSEnabled:  getEnv("TLS_ENABLED", "false") == "true",
+		TLSCertFile: getEnv("TLS_CERT_FILE", "/certs/files.crt"),
+		TLSKeyFile:  getEnv("TLS_KEY_FILE", "/certs/files.key"),
+		TLSCAFile:   getEnv("TLS_CA_FILE", "/certs/ca.crt"),
 	}
 }
 

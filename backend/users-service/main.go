@@ -91,7 +91,23 @@ func main() {
 		adminQuotaRequestsHandler,
 	)
 
-	log.Printf("Users servis radi na portu %s; MongoDB baza: %s", config.Port, config.MongoDatabase)
+	srv := &http.Server{
+		Addr:              ":" + config.Port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 
-	log.Fatal(http.ListenAndServe(":"+config.Port, mux))
+	log.Printf(
+		"Users servis radi na portu %s; MongoDB baza: %s",
+		config.Port,
+		config.MongoDatabase,
+	)
+
+	if config.TLSEnabled {
+		log.Println("Users servis pokrece HTTPS")
+		log.Fatal(srv.ListenAndServeTLS(config.TLSCertFile, config.TLSKeyFile))
+	}
+
+	log.Println("Users servis pokrece HTTP")
+	log.Fatal(srv.ListenAndServe())
 }

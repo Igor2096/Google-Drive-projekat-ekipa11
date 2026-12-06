@@ -1,3 +1,4 @@
+
 <!-- skriven izbor fajla: za novu datoteku i za novu verziju postojece -->
 <input #fileInput type="file" hidden (change)="onFileChosen($event)" />
 
@@ -80,7 +81,9 @@
             (contextmenu)="openFileMenu(file, $event)"
             [title]="file.name"
           >
-            <div class="file-preview"><app-icon [name]="fileIcon(file)" [size]="56" /></div>
+            <div class="file-preview">
+              <app-icon [name]="fileIcon(file)" [size]="56" />
+            </div>
             <div class="file-card-name">
               <app-icon [name]="fileIcon(file)" [size]="16" />
               <span class="tile-name">{{ file.name }}</span>
@@ -114,7 +117,9 @@
             (keydown.enter)="open(folder)"
             (contextmenu)="openFolderMenu(folder, $event)"
           >
-            <td class="name-cell"><app-icon name="folder" class="folder-icon" /> {{ folder.name }}</td>
+            <td class="name-cell">
+              <app-icon name="folder" class="folder-icon" /> {{ folder.name }}
+            </td>
             <td>ja</td>
             <td>{{ folder.updatedAt | date: 'd. MMM y. HH:mm' }}</td>
             <td>—</td>
@@ -126,6 +131,7 @@
             </td>
           </tr>
         }
+
         @for (file of c.files; track file.id) {
           <tr
             tabindex="0"
@@ -133,7 +139,9 @@
             (click)="select(file.id, $event)"
             (contextmenu)="openFileMenu(file, $event)"
           >
-            <td class="name-cell"><app-icon [name]="fileIcon(file)" /> {{ file.name }}</td>
+            <td class="name-cell">
+              <app-icon [name]="fileIcon(file)" /> {{ file.name }}
+            </td>
             <td>ja</td>
             <td>{{ file.updatedAt | date: 'd. MMM y. HH:mm' }}</td>
             <td>{{ file.size | fileSize }}</td>
@@ -151,17 +159,47 @@
 }
 
 @if (menu(); as m) {
-  <div class="menu context-menu" [style.left.px]="m.x" [style.top.px]="m.y" (click)="$event.stopPropagation()">
+  <div
+    class="menu context-menu"
+    [style.left.px]="m.x"
+    [style.top.px]="m.y"
+    (click)="$event.stopPropagation()"
+  >
     @if (m.kind === 'folder') {
-      <button type="button" (click)="open(m.folder)"><app-icon name="folder" /> Otvori</button>
-      <button type="button" (click)="startRenameFolder(m.folder)"><app-icon name="edit" /> Preimenuj</button>
+      <button type="button" (click)="open(m.folder)">
+        <app-icon name="folder" /> Otvori
+      </button>
+      <button type="button" (click)="startRenameFolder(m.folder)">
+        <app-icon name="edit" /> Preimenuj
+      </button>
     } @else {
-      <button type="button" (click)="startRenameFile(m.file)"><app-icon name="edit" /> Preimenuj</button>
+      <button type="button" (click)="startRenameFile(m.file)">
+        <app-icon name="edit" /> Preimenuj
+      </button>
+
+      @if (isTextFile(m.file)) {
+        <button type="button" (click)="previewText(m.file)">
+          <app-icon name="file" /> Pregledaj
+        </button>
+      }
+      @if (isImageFile(m.file)) {
+        <button type="button" (click)="previewImage(m.file)">
+          <app-icon name="image" /> Pregledaj sliku
+        </button>
+      }
+      
+      <button type="button" (click)="downloadFile(m.file)">
+        <app-icon name="download" /> Preuzmi
+      </button>
       <button type="button" [disabled]="busy()" (click)="chooseNewVersion(m.file)">
         <app-icon name="upload" /> Otpremi novu verziju
       </button>
-      <button type="button" (click)="verify(m.file)"><app-icon name="shield" /> Proveri integritet</button>
-      <button type="button" (click)="showDetails(m.file)"><app-icon name="info" /> Detalji</button>
+      <button type="button" (click)="verify(m.file)">
+        <app-icon name="shield" /> Proveri integritet
+      </button>
+      <button type="button" (click)="showDetails(m.file)">
+        <app-icon name="info" /> Detalji
+      </button>
     }
   </div>
 }
@@ -178,25 +216,124 @@
   />
 }
 
+
 @if (details(); as f) {
   <div class="backdrop" (click)="details.set(null)">
     <div class="dialog details-dialog" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
       <h2>{{ f.name }}</h2>
+
       <dl class="details-list">
-        <dt>Tip</dt>
+        <dt>ID datoteke</dt>
+        <dd>{{ f.id }}</dd>
+
+        <dt>Vlasnik (ID)</dt>
+        <dd>{{ f.ownerId }}</dd>
+
+        <dt>Folder (ID)</dt>
+        <dd>{{ f.folderId || 'Osnovni folder' }}</dd>
+
+        <dt>Tip datoteke</dt>
         <dd>{{ f.mimeType }}</dd>
+
         <dt>Veličina</dt>
         <dd>{{ f.size | fileSize }}</dd>
+
         <dt>Verzija</dt>
         <dd>{{ f.version }}</dd>
+
+        <dt>Datum kreiranja</dt>
+        <dd>{{ f.createdAt | date: 'd. MMM y. HH:mm:ss' }}</dd>
+
         <dt>Poslednja izmena</dt>
         <dd>{{ f.updatedAt | date: 'd. MMM y. HH:mm:ss' }}</dd>
+
         <dt>SHA-256</dt>
-        <dd class="checksum">{{ f.checksum || 'nije zabeležen (otpremljeno pre uvođenja provere)' }}</dd>
+        <dd class="checksum">
+          {{ f.checksum || 'Nije zabeležen' }}
+        </dd>
       </dl>
+
       <div class="dialog-actions">
-        <button class="btn-text" type="button" (click)="verify(f); details.set(null)">Proveri integritet</button>
-        <button class="btn-text primary" type="button" (click)="details.set(null)">Zatvori</button>
+        <button class="btn-text" type="button" (click)="verify(f); details.set(null)">
+          Proveri integritet
+        </button>
+        <button class="btn-text primary" type="button" (click)="details.set(null)">
+          Zatvori
+        </button>
+      </div>
+    </div>
+  </div>
+}
+
+
+
+@if (previewFile(); as f) {
+  <div class="backdrop" (click)="closePreview()">
+    <div
+      class="dialog text-preview-dialog"
+      role="dialog"
+      aria-modal="true"
+      (click)="$event.stopPropagation()"
+    >
+      <h2>{{ f.name }}</h2>
+
+      @if (previewLoading()) {
+        <div class="state">
+          <div class="spinner"></div>
+          <p class="muted">Učitavanje sadržaja...</p>
+        </div>
+      } @else if (previewError()) {
+        <p class="preview-error">{{ previewError() }}</p>
+      } @else {
+        <pre class="text-preview-content">{{ previewContent() }}</pre>
+      }
+
+      <div class="dialog-actions">
+        <button
+          class="btn-text primary"
+          type="button"
+          (click)="closePreview()"
+        >
+          Zatvori
+        </button>
+      </div>
+    </div>
+  </div>
+}
+
+@if (imagePreviewFile(); as f) {
+  <div class="backdrop" (click)="closeImagePreview()">
+    <div
+      class="dialog image-preview-dialog"
+      role="dialog"
+      aria-modal="true"
+      (click)="$event.stopPropagation()"
+    >
+      <h2>{{ f.name }}</h2>
+
+      @if (imagePreviewLoading()) {
+        <div class="state">
+          <div class="spinner"></div>
+          <p class="muted">Učitavanje slike...</p>
+        </div>
+      } @else if (imagePreviewError()) {
+        <p class="preview-error">{{ imagePreviewError() }}</p>
+      } @else if (imagePreviewUrl()) {
+        <img
+          class="image-preview-content"
+          [src]="imagePreviewUrl()"
+          [alt]="f.name"
+        />
+      }
+
+      <div class="dialog-actions">
+        <button
+          class="btn-text primary"
+          type="button"
+          (click)="closeImagePreview()"
+        >
+          Zatvori
+        </button>
       </div>
     </div>
   </div>

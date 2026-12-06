@@ -50,6 +50,8 @@ func ensureCertificate(certFile, keyFile string) error {
 	if err != nil {
 		return err
 	}
+	//Ovde uzimamo naš privatni ključ key i pretvaramo ga u bajtove u standardnom PKCS#8 formatu,
+	// standardni format za zapisivanje i čuvanje privatnih kriptografskih ključeva.
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return err
