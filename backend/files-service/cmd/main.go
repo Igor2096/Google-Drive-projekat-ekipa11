@@ -45,14 +45,17 @@ func main() {
 
 	folderRepo := repository.NewFolderRepository(database, cfg.DBTimeout)
 	fileRepo := repository.NewFileRepository(database, cfg.DBTimeout)
-	usersClient := users.NewClient(cfg.UsersServiceURL, cfg.UsersTimeout)
-	if cfg.UsersTLSCAFile != "" {
-		usersClient, err = users.NewTLSClient(cfg.UsersServiceURL, cfg.UsersTimeout, cfg.UsersTLSCAFile)
-		if err != nil {
-			log.Fatalf("TLS konfiguracija za Users servis: %v", err)
-		}
+	// Klijent ka Users servisu: konfigurisan transport (2.6.1) i rok po pozivu (2.6.2).
+	usersClient, err := users.New(users.Options{
+		BaseURL:        cfg.UsersServiceURL,
+		CAFile:         cfg.UsersTLSCAFile,
+		ClientTimeout:  cfg.UsersTimeout,
+		RequestTimeout: cfg.UsersRequestTimeout,
+	})
+	if err != nil {
+		log.Fatalf("klijent za Users servis: %v", err)
 	}
-	log.Printf("kvota se proverava kod Users servisa na %s", cfg.UsersServiceURL)
+	log.Printf("kvota se proverava kod Users servisa na %s (timeout poziva %s)", cfg.UsersServiceURL, cfg.UsersRequestTimeout)
 
 	folderSvc := service.NewFolderService(folderRepo, fileRepo)
 	fileSvc := service.NewFileService(folderRepo, fileRepo, fileStore, usersClient, cfg.AllowedTypes)

@@ -2,6 +2,11 @@
 //
 // Ovo je jedini nacin na koji Files servis sme da sazna nesto o korisniku:
 // baza korisnika pripada Users servisu i ne dira se direktno (zahtev 2.5).
+//
+// Otpornost na parcijalne otkaze (zahtev 2.6) - sve je u ovom paketu:
+//
+//	2.6.1 konfiguracija HTTP klijenta -> newHTTPClient (transport.go)
+//	2.6.2 timeout na nivou zahteva    -> context.WithTimeout u do()
 package users
 
 import (
@@ -12,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,78 +42,138 @@ type Quota struct {
 // userIDHeader - isti header koji API gateway postavlja iz JWT-a.
 const userIDHeader = "X-User-ID"
 
-type Client struct {
-	baseURL string
-	http    *http.Client
+// Options - sva podesavanja klijenta; dolaze iz konfiguracije (cmd/main.go).
+type Options struct {
+	BaseURL string
+	CAFile  string // sertifikat Users servisa za HTTPS; prazno = sistemski CA
+
+	ClientTimeout  time.Duration // 2.6.1 - gornja granica za ceo HTTP poziv
+	RequestTimeout time.Duration // 2.6.2 - rok za jedan poziv (context)
 }
 
-func NewClient(baseURL string, timeout time.Duration) *Client {
-	return &Client{
-		baseURL: baseURL,
-		http:    &http.Client{Timeout: timeout},
+func (o *Options) setDefaults() {
+	if o.ClientTimeout <= 0 {
+		o.ClientTimeout = 3 * time.Second
 	}
+	if o.RequestTimeout <= 0 || o.RequestTimeout > o.ClientTimeout {
+		o.RequestTimeout = o.ClientTimeout
+	}
+}
+
+type Client struct {
+	baseURL        string
+	http           *http.Client
+	requestTimeout time.Duration
+}
+
+// New pravi klijenta sa svim mehanizmima otpornosti.
+func New(opts Options) (*Client, error) {
+	opts.setDefaults()
+
+	var tlsCfg *tls.Config
+	if opts.CAFile != "" {
+		pemData, err := os.ReadFile(opts.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("citanje Users CA sertifikata: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemData) {
+			return nil, errors.New("Users CA sertifikat nije validan PEM")
+		}
+		// Veruje se samo sertifikatu Users servisa; nema InsecureSkipVerify.
+		tlsCfg = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+
+	return &Client{
+		baseURL:        opts.BaseURL,
+		http:           newHTTPClient(opts.ClientTimeout, tlsCfg),
+		requestTimeout: opts.RequestTimeout,
+	}, nil
+}
+
+// NewClient - klijent bez internog CA (obican HTTP ili sistemski CA).
+func NewClient(baseURL string, timeout time.Duration) *Client {
+	c, _ := New(Options{BaseURL: baseURL, ClientTimeout: timeout})
+	return c
 }
 
 // NewTLSClient pravi HTTPS klijent koji veruje samo sertifikatu Users servisa
-// prosleđenom kroz Docker volume. Ne koristi InsecureSkipVerify.
+// prosledjenom kroz Docker volume. Ne koristi InsecureSkipVerify.
 func NewTLSClient(baseURL string, timeout time.Duration, caFile string) (*Client, error) {
-	pemData, err := os.ReadFile(caFile)
+	return New(Options{BaseURL: baseURL, ClientTimeout: timeout, CAFile: caFile})
+}
+
+// do salje jedan zahtev ka Users servisu i vraca telo uspesnog (2xx) odgovora.
+// 5xx i mrezne greske znace da Users nije dostupan; 404/400 su poslovni
+// odgovor (ErrUserNotFound).
+func (c *Client) do(ctx context.Context, method, path string, body []byte, userID string) ([]byte, error) {
+	data, err := func() ([]byte, error) {
+		// 2.6.2: svaki poziv ima svoj rok. Ako istekne, poziv se prekida
+		// (i racuna kao greska), cak i ako HTTP klijent ima duzi timeout.
+		reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+		defer cancel()
+
+		var reader io.Reader
+		if body != nil {
+			reader = bytes.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(reqCtx, method, c.baseURL+path, reader)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		// Users servis dozvoljava pristup kvoti samo vlasniku (ili adminu), pa
+		// Files servis salje ID korisnika u cije ime pita.
+		req.Header.Set(userIDHeader, userID)
+
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		// Odgovor je mali (JSON); ogranicenje stiti od pogresnog/zlonamernog odgovora.
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest:
+			return nil, ErrUserNotFound
+		case resp.StatusCode < 200 || resp.StatusCode >= 300:
+			return nil, fmt.Errorf("status %d", resp.StatusCode)
+		}
+		return data, nil
+	}()
 	if err != nil {
-		return nil, fmt.Errorf("citanje Users CA sertifikata: %w", err)
+		if errors.Is(err, ErrUserNotFound) {
+			return nil, ErrUserNotFound
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, errors.New("Users CA sertifikat nije validan PEM")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	return &Client{
-		baseURL: baseURL,
-		http:    &http.Client{Timeout: timeout, Transport: transport},
-	}, nil
+	return data, nil
 }
 
 // Quota dohvata kvotu korisnika sinhrono - Files servis ceka odgovor
 // pre nego sto dozvoli otpremanje (zahtev 2.5, task T-23).
 func (c *Client) Quota(ctx context.Context, userID string) (Quota, error) {
 	var q Quota
-
-	endpoint := fmt.Sprintf("%s/users/%s/quota", c.baseURL, url.PathEscape(userID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	data, err := c.do(ctx, http.MethodGet, "/users/"+url.PathEscape(userID)+"/quota", nil, userID)
 	if err != nil {
-		return q, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return q, err
 	}
-	req.Header.Set("Accept", "application/json")
-	// Users servis dozvoljava citanje kvote samo vlasniku (ili adminu), pa
-	// Files servis salje ID korisnika u cije ime pita.
-	req.Header.Set(userIDHeader, userID)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return q, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	if err := json.Unmarshal(data, &q); err != nil {
+		return Quota{}, fmt.Errorf("%w: neocekivan odgovor: %v", ErrUnavailable, err)
 	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		if err := json.NewDecoder(resp.Body).Decode(&q); err != nil {
-			return Quota{}, fmt.Errorf("%w: neocekivan odgovor: %v", ErrUnavailable, err)
-		}
-		return q, nil
-	case http.StatusNotFound, http.StatusBadRequest:
-		return q, ErrUserNotFound
-	default:
-		return q, fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
-	}
+	return q, nil
 }
 
 // AddUsedStorage javlja Users servisu da se zauzece korisnika promenilo
-// za delta bajtova (zahtev 1.8, task T-25).
+// za delta bajtova (zahtev 1.8, task T-25). Delta moze biti i negativna.
 //
-// Delta moze biti i negativna - kada nova verzija bude manja od stare,
-// a kasnije i kod brisanja datoteke (1.13).
-//
-// Ocekivani ugovor na strani Users servisa:
+// Ugovor na strani Users servisa:
 //
 //	POST /users/{id}/storage
 //	{"delta": 1234}
@@ -117,27 +183,6 @@ func (c *Client) AddUsedStorage(ctx context.Context, userID string, delta int64)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-
-	endpoint := fmt.Sprintf("%s/users/%s/storage", c.baseURL, url.PathEscape(userID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(userIDHeader, userID)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	defer resp.Body.Close()
-
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return nil
-	case resp.StatusCode == http.StatusNotFound:
-		return ErrUserNotFound
-	default:
-		return fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
-	}
+	_, err = c.do(ctx, http.MethodPost, "/users/"+url.PathEscape(userID)+"/storage", body, userID)
+	return err
 }

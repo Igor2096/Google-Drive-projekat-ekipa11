@@ -18,9 +18,12 @@ type Config struct {
 	StoragePath     string        // gde se cuva sadrzaj datoteka
 	MaxUploadSize   int64         // najveca dozvoljena velicina jednog zahteva za otpremanje
 	UsersServiceURL string        // adresa Users servisa (provera kvote, T-23)
-	UsersTimeout    time.Duration // koliko se ceka odgovor Users servisa
+	UsersTimeout    time.Duration // 2.6.1 - gornja granica za ceo poziv Users servisa
 	UsersTLSCAFile  string        // CA/sertifikat Users servisa za internu HTTPS vezu
 	AllowedTypes    []string      // bela lista MIME tipova; prazno = podrazumevana lista u kodu
+
+	// Otpornost poziva ka Users servisu (2.6).
+	UsersRequestTimeout time.Duration // 2.6.2 - timeout jednog poziva
 }
 
 func Load() Config {
@@ -38,6 +41,8 @@ func Load() Config {
 		UsersTimeout:    getDuration("USERS_TIMEOUT", 3*time.Second),
 		UsersTLSCAFile:  getEnv("USERS_TLS_CA_FILE", ""),
 		AllowedTypes:    splitNonEmpty(getEnv("ALLOWED_FILE_TYPES", "")),
+
+		UsersRequestTimeout: getDuration("USERS_REQUEST_TIMEOUT", 2*time.Second),
 	}
 }
 
