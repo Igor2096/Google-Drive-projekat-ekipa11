@@ -7,6 +7,8 @@
 //
 //	2.6.1 konfiguracija HTTP klijenta -> newHTTPClient (transport.go)
 //	2.6.2 timeout na nivou zahteva    -> context.WithTimeout u do()
+//	2.6.3 fallback logika             -> poslednja poznata kvota + odlozeno slanje zauzeca (fallback.go)
+//	2.6.4 circuit breaker             -> gobreaker oko svakog poziva (do())
 package users
 
 import (
@@ -18,10 +20,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"sync"
 	"time"
+
+	"github.com/sony/gobreaker/v2"
 )
 
 var (
@@ -37,6 +43,10 @@ type Quota struct {
 	StorageQuota     int64 `json:"storage_quota"`     // ukupno dodeljeno, u bajtovima
 	UsedStorage      int64 `json:"used_storage"`      // trenutno zauzeto
 	AvailableStorage int64 `json:"available_storage"` // koliko jos staje
+
+	// Stale - vrednost nije sveza od Users servisa, nego je fallback
+	// (poslednja poznata kvota) jer Users trenutno nije dostupan (2.6.3).
+	Stale bool `json:"-"`
 }
 
 // userIDHeader - isti header koji API gateway postavlja iz JWT-a.
@@ -49,6 +59,11 @@ type Options struct {
 
 	ClientTimeout  time.Duration // 2.6.1 - gornja granica za ceo HTTP poziv
 	RequestTimeout time.Duration // 2.6.2 - rok za jedan poziv (context)
+
+	BreakerFailures uint32        // 2.6.4 - uzastopne greske posle kojih se breaker otvara
+	BreakerOpenFor  time.Duration // 2.6.4 - koliko je otvoren pre probnog (half-open) poziva
+
+	QuotaFallbackTTL time.Duration // 2.6.3 - najveca starost poslednje poznate kvote
 }
 
 func (o *Options) setDefaults() {
@@ -58,12 +73,29 @@ func (o *Options) setDefaults() {
 	if o.RequestTimeout <= 0 || o.RequestTimeout > o.ClientTimeout {
 		o.RequestTimeout = o.ClientTimeout
 	}
+	if o.BreakerFailures == 0 {
+		o.BreakerFailures = 3
+	}
+	if o.BreakerOpenFor <= 0 {
+		o.BreakerOpenFor = 15 * time.Second
+	}
+	if o.QuotaFallbackTTL <= 0 {
+		o.QuotaFallbackTTL = 5 * time.Minute
+	}
 }
 
 type Client struct {
 	baseURL        string
 	http           *http.Client
 	requestTimeout time.Duration
+	breaker        *gobreaker.CircuitBreaker[[]byte]
+
+	// fallback (2.6.3) - vidi fallback.go
+	mu          sync.Mutex
+	lastQuota   map[string]cachedQuota
+	pending     map[string]int64
+	fallbackTTL time.Duration
+	now         func() time.Time
 }
 
 // New pravi klijenta sa svim mehanizmima otpornosti.
@@ -88,6 +120,11 @@ func New(opts Options) (*Client, error) {
 		baseURL:        opts.BaseURL,
 		http:           newHTTPClient(opts.ClientTimeout, tlsCfg),
 		requestTimeout: opts.RequestTimeout,
+		breaker:        newBreaker(opts.BreakerFailures, opts.BreakerOpenFor),
+		lastQuota:      map[string]cachedQuota{},
+		pending:        map[string]int64{},
+		fallbackTTL:    opts.QuotaFallbackTTL,
+		now:            time.Now,
 	}, nil
 }
 
@@ -103,11 +140,41 @@ func NewTLSClient(baseURL string, timeout time.Duration, caFile string) (*Client
 	return New(Options{BaseURL: baseURL, ClientTimeout: timeout, CAFile: caFile})
 }
 
-// do salje jedan zahtev ka Users servisu i vraca telo uspesnog (2xx) odgovora.
-// 5xx i mrezne greske znace da Users nije dostupan; 404/400 su poslovni
-// odgovor (ErrUserNotFound).
+// newBreaker - circuit breaker (2.6.4) oko svih poziva ka Users servisu.
+//
+//	Closed    - pozivi idu normalno, broje se greske
+//	Open      - posle `failures` uzastopnih gresaka: pozivi se ODMAH odbijaju,
+//	            bez slanja i bez cekanja na timeout; traje `openFor`
+//	Half-open - pusta se jedan probni poziv; uspeh -> Closed, greska -> Open
+func newBreaker(failures uint32, openFor time.Duration) *gobreaker.CircuitBreaker[[]byte] {
+	return gobreaker.NewCircuitBreaker[[]byte](gobreaker.Settings{
+		Name:        "users-service",
+		MaxRequests: 1,       // u half-open stanju pusta se jedan probni zahtev
+		Timeout:     openFor, // trajanje Open stanja
+		ReadyToTrip: func(counts gobreaker.Counts) bool {
+			return counts.ConsecutiveFailures >= failures
+		},
+		// Poslovni odgovor (404 - korisnik ne postoji) nije kvar Users servisa,
+		// kao ni zahtev koji je otkazao sam korisnik.
+		IsSuccessful: func(err error) bool {
+			return err == nil || errors.Is(err, ErrUserNotFound) || errors.Is(err, context.Canceled)
+		},
+		OnStateChange: func(name string, from, to gobreaker.State) {
+			log.Printf("circuit breaker %q: %s -> %s", name, from, to)
+		},
+	})
+}
+
+// BreakerState - trenutno stanje breaker-a ("closed", "open", "half-open").
+func (c *Client) BreakerState() string {
+	return c.breaker.State().String()
+}
+
+// do salje jedan zahtev ka Users servisu kroz circuit breaker i vraca telo
+// uspesnog (2xx) odgovora. 5xx i mrezne greske se racunaju kao kvar Users
+// servisa; 404/400 kao poslovni odgovor (ErrUserNotFound).
 func (c *Client) do(ctx context.Context, method, path string, body []byte, userID string) ([]byte, error) {
-	data, err := func() ([]byte, error) {
+	data, err := c.breaker.Execute(func() ([]byte, error) {
 		// 2.6.2: svaki poziv ima svoj rok. Ako istekne, poziv se prekida
 		// (i racuna kao greska), cak i ako HTTP klijent ima duzi timeout.
 		reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
@@ -146,11 +213,12 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, userI
 			return nil, fmt.Errorf("status %d", resp.StatusCode)
 		}
 		return data, nil
-	}()
+	})
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			return nil, ErrUserNotFound
 		}
+		// Ukljucuje i gobreaker.ErrOpenState: breaker je otvoren, poziv nije ni poslat.
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return data, nil
@@ -158,7 +226,23 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, userI
 
 // Quota dohvata kvotu korisnika sinhrono - Files servis ceka odgovor
 // pre nego sto dozvoli otpremanje (zahtev 2.5, task T-23).
+// Ako Users nije dostupan, vraca se poslednja poznata kvota (fallback, 2.6.3).
 func (c *Client) Quota(ctx context.Context, userID string) (Quota, error) {
+	q, err := c.fetchQuota(ctx, userID)
+	if err == nil {
+		c.rememberQuota(userID, q)
+		return c.withPending(userID, q), nil
+	}
+	if errors.Is(err, ErrUnavailable) {
+		if cached, ok := c.fallbackQuota(userID); ok {
+			log.Printf("Users nije dostupan (%v) - koristi se poslednja poznata kvota korisnika %s", err, userID)
+			return cached, nil
+		}
+	}
+	return Quota{}, err
+}
+
+func (c *Client) fetchQuota(ctx context.Context, userID string) (Quota, error) {
 	var q Quota
 	data, err := c.do(ctx, http.MethodGet, "/users/"+url.PathEscape(userID)+"/quota", nil, userID)
 	if err != nil {
@@ -178,7 +262,19 @@ func (c *Client) Quota(ctx context.Context, userID string) (Quota, error) {
 //	POST /users/{id}/storage
 //	{"delta": 1234}
 //	-> 2xx ako je zauzece azurirano
+//
+// Ako Users nije dostupan, promena se pamti i salje kasnije (fallback, 2.6.3),
+// da se zauzece ne izgubi.
 func (c *Client) AddUsedStorage(ctx context.Context, userID string, delta int64) error {
+	c.applyToRemembered(userID, delta)
+	err := c.sendStorageDelta(ctx, userID, delta)
+	if errors.Is(err, ErrUnavailable) {
+		c.addPending(userID, delta)
+	}
+	return err
+}
+
+func (c *Client) sendStorageDelta(ctx context.Context, userID string, delta int64) error {
 	body, err := json.Marshal(map[string]int64{"delta": delta})
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)

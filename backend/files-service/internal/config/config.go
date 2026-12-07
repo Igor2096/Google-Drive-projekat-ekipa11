@@ -23,7 +23,10 @@ type Config struct {
 	AllowedTypes    []string      // bela lista MIME tipova; prazno = podrazumevana lista u kodu
 
 	// Otpornost poziva ka Users servisu (2.6).
-	UsersRequestTimeout time.Duration // 2.6.2 - timeout jednog poziva
+	UsersRequestTimeout   time.Duration // 2.6.2 - timeout jednog poziva
+	UsersBreakerFailures  uint32        // 2.6.4 - posle koliko uzastopnih gresaka se breaker otvara
+	UsersBreakerOpenFor   time.Duration // 2.6.4 - koliko dugo je otvoren pre probnog poziva
+	UsersQuotaFallbackTTL time.Duration // 2.6.3 - koliko stara poslednja poznata kvota sme da se koristi
 }
 
 func Load() Config {
@@ -42,7 +45,10 @@ func Load() Config {
 		UsersTLSCAFile:  getEnv("USERS_TLS_CA_FILE", ""),
 		AllowedTypes:    splitNonEmpty(getEnv("ALLOWED_FILE_TYPES", "")),
 
-		UsersRequestTimeout: getDuration("USERS_REQUEST_TIMEOUT", 2*time.Second),
+		UsersRequestTimeout:   getDuration("USERS_REQUEST_TIMEOUT", 2*time.Second),
+		UsersBreakerFailures:  uint32(getBytes("USERS_BREAKER_FAILURES", 3)),
+		UsersBreakerOpenFor:   getDuration("USERS_BREAKER_OPEN_FOR", 15*time.Second),
+		UsersQuotaFallbackTTL: getDuration("USERS_QUOTA_FALLBACK_TTL", 5*time.Minute),
 	}
 }
 

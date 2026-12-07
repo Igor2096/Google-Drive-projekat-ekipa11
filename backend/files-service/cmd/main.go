@@ -45,17 +45,25 @@ func main() {
 
 	folderRepo := repository.NewFolderRepository(database, cfg.DBTimeout)
 	fileRepo := repository.NewFileRepository(database, cfg.DBTimeout)
-	// Klijent ka Users servisu: konfigurisan transport (2.6.1) i rok po pozivu (2.6.2).
+	// Klijent ka Users servisu sa mehanizmima otpornosti (2.6.1 - 2.6.4).
 	usersClient, err := users.New(users.Options{
-		BaseURL:        cfg.UsersServiceURL,
-		CAFile:         cfg.UsersTLSCAFile,
-		ClientTimeout:  cfg.UsersTimeout,
-		RequestTimeout: cfg.UsersRequestTimeout,
+		BaseURL:          cfg.UsersServiceURL,
+		CAFile:           cfg.UsersTLSCAFile,
+		ClientTimeout:    cfg.UsersTimeout,
+		RequestTimeout:   cfg.UsersRequestTimeout,
+		BreakerFailures:  cfg.UsersBreakerFailures,
+		BreakerOpenFor:   cfg.UsersBreakerOpenFor,
+		QuotaFallbackTTL: cfg.UsersQuotaFallbackTTL,
 	})
 	if err != nil {
 		log.Fatalf("klijent za Users servis: %v", err)
 	}
-	log.Printf("kvota se proverava kod Users servisa na %s (timeout poziva %s)", cfg.UsersServiceURL, cfg.UsersRequestTimeout)
+	log.Printf("kvota se proverava kod Users servisa na %s (timeout poziva %s, breaker posle %d gresaka)",
+		cfg.UsersServiceURL, cfg.UsersRequestTimeout, cfg.UsersBreakerFailures)
+	// Promene zauzeca koje nisu stigle do Users servisa salju se kad on proradi.
+	flushCtx, stopFlush := context.WithCancel(context.Background())
+	defer stopFlush()
+	usersClient.StartPendingFlusher(flushCtx, 10*time.Second)
 
 	folderSvc := service.NewFolderService(folderRepo, fileRepo)
 	fileSvc := service.NewFileService(folderRepo, fileRepo, fileStore, usersClient, cfg.AllowedTypes)

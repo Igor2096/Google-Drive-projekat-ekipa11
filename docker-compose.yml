@@ -89,6 +89,9 @@ services:
       # Otpornost poziva ka Users servisu (2.6)
       USERS_TIMEOUT: ${USERS_TIMEOUT:-3s}
       USERS_REQUEST_TIMEOUT: ${USERS_REQUEST_TIMEOUT:-2s}
+      USERS_BREAKER_FAILURES: ${USERS_BREAKER_FAILURES:-3}
+      USERS_BREAKER_OPEN_FOR: ${USERS_BREAKER_OPEN_FOR:-15s}
+      USERS_QUOTA_FALLBACK_TTL: ${USERS_QUOTA_FALLBACK_TTL:-5m}
       MONGO_URI: ${MONGO_URI:-mongodb://mongodb:27017}
       FILES_DB_NAME: ${FILES_DB_NAME:-files_db}
       STORAGE_PATH: /data/files

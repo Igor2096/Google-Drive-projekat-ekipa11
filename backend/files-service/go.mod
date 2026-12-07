@@ -2,7 +2,10 @@ module files-service
 
 go 1.24
 
-require go.mongodb.org/mongo-driver/v2 v2.2.0
+require (
+	github.com/sony/gobreaker/v2 v2.4.0
+	go.mongodb.org/mongo-driver/v2 v2.2.0
+)
 
 require (
 	github.com/golang/snappy v1.0.0 // indirect
