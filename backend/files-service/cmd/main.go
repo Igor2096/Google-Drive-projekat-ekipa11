@@ -46,6 +46,12 @@ func main() {
 	folderRepo := repository.NewFolderRepository(database, cfg.DBTimeout)
 	fileRepo := repository.NewFileRepository(database, cfg.DBTimeout)
 	usersClient := users.NewClient(cfg.UsersServiceURL, cfg.UsersTimeout)
+	if cfg.UsersTLSCAFile != "" {
+		usersClient, err = users.NewTLSClient(cfg.UsersServiceURL, cfg.UsersTimeout, cfg.UsersTLSCAFile)
+		if err != nil {
+			log.Fatalf("TLS konfiguracija za Users servis: %v", err)
+		}
+	}
 	log.Printf("kvota se proverava kod Users servisa na %s", cfg.UsersServiceURL)
 
 	folderSvc := service.NewFolderService(folderRepo, fileRepo)
