@@ -1,17 +1,30 @@
 import { DatePipe } from '@angular/common';
-import { Component, ElementRef, HostListener, computed, effect, inject, input, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, HostListener, computed, effect, inject, input, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router, RouterLink } from '@angular/router';
 import { Observable, catchError, of, switchMap, tap } from 'rxjs';
 import { DriveFile, Folder, FolderContents } from '../../core/models/drive.models';
 import { DriveStateService, errorMessage } from '../../core/services/drive-state.service';
 import { FolderService } from '../../core/services/folder.service';
-import { FileService, validateUpload } from '../../core/services/file.service';
+import { FileService, isPreviewable, saveBlob, validateUpload } from '../../core/services/file.service';
 import { Icon } from '../../shared/components/icon/icon';
 import { NameDialog } from '../../shared/components/name-dialog/name-dialog';
 import { FileSizePipe } from '../../shared/pipes/file-size.pipe';
 
 type ViewMode = 'grid' | 'list';
+
+/** Stanje dijaloga za pregled datoteke (1.9). */
+interface Preview {
+  file: DriveFile;
+  loading: boolean;
+  error?: string;
+  text?: string;
+  truncated?: boolean;
+  imageUrl?: string;
+}
+
+/** Tekst se prikazuje najvise do 1 MB, da pretrazivac ne zastane na velikoj datoteci. */
+const MAX_PREVIEW_TEXT = 1024 * 1024;
 type ContextMenu =
   | { kind: 'folder'; folder: Folder; x: number; y: number }
   | { kind: 'file'; file: DriveFile; x: number; y: number };
@@ -48,6 +61,7 @@ export class DrivePage {
 
   protected readonly details = signal<DriveFile | null>(null);
   protected readonly busy = signal(false);
+  protected readonly preview = signal<Preview | null>(null);
 
   protected readonly isEmpty = computed(() => {
     const c = this.contents();
@@ -80,6 +94,9 @@ export class DrivePage {
         this.contents.set(contents);
         this.loading.set(false);
       });
+
+    // Privremeni URL slike iz pregleda se oslobadja kad se napusti stranica.
+    inject(DestroyRef).onDestroy(() => this.closePreview());
 
     effect(() => {
       try {
@@ -124,6 +141,7 @@ export class DrivePage {
   @HostListener('document:keydown.escape')
   protected closeMenu() {
     this.menu.set(null);
+    this.closePreview();
   }
 
   protected newFolder() {
@@ -242,6 +260,60 @@ export class DrivePage {
   protected showDetails(file: DriveFile) {
     this.menu.set(null);
     this.details.set(file);
+  }
+
+  // --- preuzimanje i pregled (1.9) ---
+
+  protected canPreview(file: DriveFile): boolean {
+    return isPreviewable(file.mimeType);
+  }
+
+  /** Dvoklik na datoteku: pregled ako je tekst/slika, inace preuzimanje. */
+  protected openFile(file: DriveFile) {
+    if (this.canPreview(file)) {
+      this.showPreview(file);
+    } else {
+      this.download(file);
+    }
+  }
+
+  protected download(file: DriveFile) {
+    this.menu.set(null);
+    this.fileService.content(file.id, 'download').subscribe({
+      next: (blob) => {
+        saveBlob(blob, file.name);
+        this.state.showToast(`Preuzimanje „${file.name}" je počelo.`);
+      },
+      error: (err) => this.state.showToast(`Preuzimanje nije uspelo: ${errorMessage(err)}`),
+    });
+  }
+
+  protected showPreview(file: DriveFile) {
+    this.menu.set(null);
+    this.details.set(null);
+    this.closePreview();
+    this.preview.set({ file, loading: true });
+
+    this.fileService.content(file.id, 'preview').subscribe({
+      next: async (blob) => {
+        if (this.preview()?.file.id !== file.id) return; // korisnik je u medjuvremenu zatvorio pregled
+        if (file.mimeType.startsWith('image/')) {
+          this.preview.set({ file, loading: false, imageUrl: URL.createObjectURL(blob) });
+        } else {
+          // Tekst se prikazuje kroz {{ }} - Angular ga escape-uje, pa ni
+          // "<script>" u datoteci ne moze da se izvrsi (zastita od XSS-a, 2.18).
+          const text = await blob.slice(0, MAX_PREVIEW_TEXT).text();
+          this.preview.set({ file, loading: false, text, truncated: blob.size > MAX_PREVIEW_TEXT });
+        }
+      },
+      error: (err) => this.preview.set({ file, loading: false, error: errorMessage(err) }),
+    });
+  }
+
+  protected closePreview() {
+    const current = this.preview();
+    if (current?.imageUrl) URL.revokeObjectURL(current.imageUrl);
+    this.preview.set(null);
   }
 
   protected fileIcon(file: DriveFile) {

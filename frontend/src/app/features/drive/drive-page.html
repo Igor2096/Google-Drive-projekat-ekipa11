@@ -77,6 +77,8 @@
             tabindex="0"
             [class.selected]="selectedId() === file.id"
             (click)="select(file.id, $event)"
+            (dblclick)="openFile(file)"
+            (keydown.enter)="openFile(file)"
             (contextmenu)="openFileMenu(file, $event)"
             [title]="file.name"
           >
@@ -131,6 +133,8 @@
             tabindex="0"
             [class.selected]="selectedId() === file.id"
             (click)="select(file.id, $event)"
+            (dblclick)="openFile(file)"
+            (keydown.enter)="openFile(file)"
             (contextmenu)="openFileMenu(file, $event)"
           >
             <td class="name-cell"><app-icon [name]="fileIcon(file)" /> {{ file.name }}</td>
@@ -156,6 +160,10 @@
       <button type="button" (click)="open(m.folder)"><app-icon name="folder" /> Otvori</button>
       <button type="button" (click)="startRenameFolder(m.folder)"><app-icon name="edit" /> Preimenuj</button>
     } @else {
+      @if (canPreview(m.file)) {
+        <button type="button" (click)="showPreview(m.file)"><app-icon name="eye" /> Pregledaj</button>
+      }
+      <button type="button" (click)="download(m.file)"><app-icon name="download" /> Preuzmi</button>
       <button type="button" (click)="startRenameFile(m.file)"><app-icon name="edit" /> Preimenuj</button>
       <button type="button" [disabled]="busy()" (click)="chooseNewVersion(m.file)">
         <app-icon name="upload" /> Otpremi novu verziju
@@ -195,8 +203,42 @@
         <dd class="checksum">{{ f.checksum || 'nije zabeležen (otpremljeno pre uvođenja provere)' }}</dd>
       </dl>
       <div class="dialog-actions">
+        @if (canPreview(f)) {
+          <button class="btn-text" type="button" (click)="showPreview(f)">Pregledaj</button>
+        }
+        <button class="btn-text" type="button" (click)="download(f)">Preuzmi</button>
         <button class="btn-text" type="button" (click)="verify(f); details.set(null)">Proveri integritet</button>
         <button class="btn-text primary" type="button" (click)="details.set(null)">Zatvori</button>
+      </div>
+    </div>
+  </div>
+}
+
+@if (preview(); as p) {
+  <div class="backdrop" (click)="closePreview()">
+    <div class="dialog preview-dialog" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+      <h2>{{ p.file.name }}</h2>
+      <p class="preview-meta">
+        {{ p.file.mimeType }} · {{ p.file.size | fileSize }} · verzija {{ p.file.version }} · izmenjeno
+        {{ p.file.updatedAt | date: 'd. MMM y. HH:mm' }}
+      </p>
+      <div class="preview-body">
+        @if (p.loading) {
+          <p class="muted">Učitavanje…</p>
+        } @else if (p.error) {
+          <p class="preview-error">{{ p.error }}</p>
+        } @else if (p.imageUrl) {
+          <img class="preview-image" [src]="p.imageUrl" [alt]="p.file.name" />
+        } @else {
+          <pre class="preview-text">{{ p.text }}</pre>
+          @if (p.truncated) {
+            <p class="muted">Prikazan je samo početak datoteke (prvi 1 MB). Preuzmi je za ceo sadržaj.</p>
+          }
+        }
+      </div>
+      <div class="dialog-actions">
+        <button class="btn-text" type="button" (click)="download(p.file)">Preuzmi</button>
+        <button class="btn-text primary" type="button" (click)="closePreview()">Zatvori</button>
       </div>
     </div>
   </div>
