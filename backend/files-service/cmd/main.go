@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -85,8 +86,20 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("files-service slusa na portu %s", cfg.Port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if cfg.TLSEnabled {
+			// T-51: Files servis slusa preko HTTPS-a; gateway ga zove sa https://.
+			if err := ensureTLSCertificate(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+				log.Fatalf("TLS sertifikat: %v", err)
+			}
+			srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+			log.Printf("files-service slusa na portu %s (HTTPS)", cfg.Port)
+			err = srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			log.Printf("files-service slusa na portu %s (HTTP)", cfg.Port)
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}
 	}()

@@ -18,7 +18,7 @@ type Config struct {
 	StoragePath     string        // gde se cuva sadrzaj datoteka
 	MaxUploadSize   int64         // najveca dozvoljena velicina jednog zahteva za otpremanje
 	UsersServiceURL string        // adresa Users servisa (provera kvote, T-23)
-	UsersTimeout    time.Duration // 2.6.1 - gornja granica za ceo poziv Users servisa
+	UsersTimeout    time.Duration // koliko se ceka odgovor Users servisa
 	UsersTLSCAFile  string        // CA/sertifikat Users servisa za internu HTTPS vezu
 	AllowedTypes    []string      // bela lista MIME tipova; prazno = podrazumevana lista u kodu
 
@@ -30,7 +30,12 @@ type Config struct {
 	MinIOBucket    string
 	MinIOUseSSL    bool
 
-	// Otpornost poziva ka Users servisu (2.6).
+	// HTTPS za sam Files servis (2.19 - HTTPS izmedju servisa).
+	TLSEnabled  bool
+	TLSCertFile string
+	TLSKeyFile  string
+
+	// Otpornost poziva ka Users servisu (2.6.1 - 2.6.4).
 	UsersRequestTimeout   time.Duration // 2.6.2 - timeout jednog poziva
 	UsersBreakerFailures  uint32        // 2.6.4 - posle koliko uzastopnih gresaka se breaker otvara
 	UsersBreakerOpenFor   time.Duration // 2.6.4 - koliko dugo je otvoren pre probnog poziva
@@ -59,6 +64,10 @@ func Load() Config {
 		MinIOSecretKey: getEnv("MINIO_SECRET_KEY", ""),
 		MinIOBucket:    getEnv("MINIO_BUCKET", "files"),
 		MinIOUseSSL:    getEnv("MINIO_USE_SSL", "false") == "true",
+
+		TLSEnabled:  getEnv("TLS_ENABLED", "false") == "true",
+		TLSCertFile: getEnv("TLS_CERT_FILE", "certs/files.crt"),
+		TLSKeyFile:  getEnv("TLS_KEY_FILE", "certs/files.key"),
 
 		UsersRequestTimeout:   getDuration("USERS_REQUEST_TIMEOUT", 2*time.Second),
 		UsersBreakerFailures:  uint32(getBytes("USERS_BREAKER_FAILURES", 3)),

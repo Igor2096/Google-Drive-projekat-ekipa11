@@ -12,12 +12,16 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o /files-service ./cmd
 
 # ---- run ----
 FROM alpine:3.20
-# Folder za sadrzaj datoteka mora da postoji u imidzu i da pripada appuser-u,
-# jer Docker od njega preuzima vlasnistvo kada montira imenovani volume.
-RUN adduser -D -u 10001 appuser \
- && mkdir -p /data/files \
- && chown -R appuser:appuser /data
+# wget sluzi za healthcheck preko HTTPS-a (docker-compose.yml).
+# Folderi za stari sadrzaj (/data/files) i sertifikat (/certs) moraju da postoje
+# u imidzu i da pripadaju appuser-u, jer Docker od njih preuzima vlasnistvo kada
+# montira imenovani volume. Servis ne radi kao root.
+RUN apk add --no-cache ca-certificates wget \
+ && adduser -D -u 10001 appuser \
+ && mkdir -p /data/files /certs \
+ && chown -R appuser:appuser /data /certs
 USER appuser
 COPY --from=build /files-service /files-service
+# HTTPS (T-51)
 EXPOSE 8082
 ENTRYPOINT ["/files-service"]
