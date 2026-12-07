@@ -2,10 +2,13 @@ package users
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -34,6 +37,42 @@ func TestQuotaSuccess(t *testing.T) {
 	}
 	if q.StorageQuota != 1000 || q.UsedStorage != 400 || q.AvailableStorage != 600 {
 		t.Fatalf("pogresno procitana kvota: %+v", q)
+	}
+}
+
+func TestQuotaOverHTTPSWithUsersCertificate(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/507f1f77bcf86cd799439011/quota" {
+			t.Fatalf("pogresna HTTPS putanja: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"storage_quota":1000,"used_storage":400,"available_storage":600}`))
+	}))
+	defer srv.Close()
+
+	// Simulira sertifikat koji Docker volume deli izmedju Users i Files servisa.
+	caFile := filepath.Join(t.TempDir(), "users.crt")
+	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caFile, pemData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := NewTLSClient(srv.URL, time.Second, caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quota, err := client.Quota(context.Background(), "507f1f77bcf86cd799439011")
+	if err != nil {
+		t.Fatalf("HTTPS provera kvote nije uspela: %v", err)
+	}
+	if quota.AvailableStorage != 600 {
+		t.Fatalf("pogresan odgovor kvote: %+v", quota)
+	}
+}
+
+func TestNewTLSClientRejectsMissingCertificate(t *testing.T) {
+	if _, err := NewTLSClient("https://users-service:8443", time.Second, "ne-postoji.crt"); err == nil {
+		t.Fatal("klijent mora odbiti nedostajuci sertifikat")
 	}
 }
 
