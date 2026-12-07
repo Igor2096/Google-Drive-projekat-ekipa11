@@ -37,11 +37,7 @@ func main() {
 	}
 	cancel()
 
-	fileStore, err := storage.NewLocal(cfg.StoragePath)
-	if err != nil {
-		log.Fatalf("skladiste za datoteke: %v", err)
-	}
-	log.Printf("sadrzaj datoteka se cuva u %q", cfg.StoragePath)
+	fileStore := openStorage(cfg)
 
 	folderRepo := repository.NewFolderRepository(database, cfg.DBTimeout)
 	fileRepo := repository.NewFileRepository(database, cfg.DBTimeout)
@@ -103,4 +99,40 @@ func main() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
 	_ = srv.Shutdown(shutdownCtx)
+}
+
+// openStorage bira gde se cuva sadrzaj datoteka (zahtev 2.7).
+// "minio" - object store (podrazumevano u Docker-u); "local" - disk, za rad bez Docker-a.
+func openStorage(cfg config.Config) storage.Storage {
+	if cfg.StorageBackend == "local" {
+		local, err := storage.NewLocal(cfg.StoragePath)
+		if err != nil {
+			log.Fatalf("skladiste za datoteke: %v", err)
+		}
+		log.Printf("sadrzaj datoteka se cuva na disku, u %q", cfg.StoragePath)
+		return local
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	store, err := storage.NewMinIO(ctx, storage.MinIOConfig{
+		Endpoint:  cfg.MinIOEndpoint,
+		AccessKey: cfg.MinIOAccessKey,
+		SecretKey: cfg.MinIOSecretKey,
+		Bucket:    cfg.MinIOBucket,
+		UseSSL:    cfg.MinIOUseSSL,
+	})
+	if err != nil {
+		log.Fatalf("MinIO: %v", err)
+	}
+	log.Printf("sadrzaj datoteka se cuva u MinIO-u (%s, bucket %q)", cfg.MinIOEndpoint, cfg.MinIOBucket)
+
+	// Datoteke otpremljene pre MinIO-a su na disku - prenose se jednom.
+	moved, err := storage.MigrateLocalToMinIO(ctx, cfg.StoragePath, store)
+	if err != nil {
+		log.Printf("UPOZORENJE: prenos starog sadrzaja u MinIO nije zavrsen: %v", err)
+	} else if moved > 0 {
+		log.Printf("preneto %d starih datoteka sa diska u MinIO", moved)
+	}
+	return store
 }

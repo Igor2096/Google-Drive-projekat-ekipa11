@@ -22,6 +22,14 @@ type Config struct {
 	UsersTLSCAFile  string        // CA/sertifikat Users servisa za internu HTTPS vezu
 	AllowedTypes    []string      // bela lista MIME tipova; prazno = podrazumevana lista u kodu
 
+	// Skladiste sadrzaja (2.7): "minio" (podrazumevano) ili "local" (disk).
+	StorageBackend string
+	MinIOEndpoint  string
+	MinIOAccessKey string
+	MinIOSecretKey string
+	MinIOBucket    string
+	MinIOUseSSL    bool
+
 	// Otpornost poziva ka Users servisu (2.6).
 	UsersRequestTimeout   time.Duration // 2.6.2 - timeout jednog poziva
 	UsersBreakerFailures  uint32        // 2.6.4 - posle koliko uzastopnih gresaka se breaker otvara
@@ -44,6 +52,13 @@ func Load() Config {
 		UsersTimeout:    getDuration("USERS_TIMEOUT", 3*time.Second),
 		UsersTLSCAFile:  getEnv("USERS_TLS_CA_FILE", ""),
 		AllowedTypes:    splitNonEmpty(getEnv("ALLOWED_FILE_TYPES", "")),
+
+		StorageBackend: getEnv("STORAGE_BACKEND", "minio"),
+		MinIOEndpoint:  getEnv("MINIO_ENDPOINT", "localhost:9000"),
+		MinIOAccessKey: getEnv("MINIO_ACCESS_KEY", ""),
+		MinIOSecretKey: getEnv("MINIO_SECRET_KEY", ""),
+		MinIOBucket:    getEnv("MINIO_BUCKET", "files"),
+		MinIOUseSSL:    getEnv("MINIO_USE_SSL", "false") == "true",
 
 		UsersRequestTimeout:   getDuration("USERS_REQUEST_TIMEOUT", 2*time.Second),
 		UsersBreakerFailures:  uint32(getBytes("USERS_BREAKER_FAILURES", 3)),

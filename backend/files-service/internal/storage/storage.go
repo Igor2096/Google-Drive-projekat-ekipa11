@@ -2,8 +2,9 @@
 //
 // Metapodaci (naziv, velicina, vlasnik...) idu u MongoDB, a sami bajtovi ovde.
 // Interfejs postoji da bi se implementacija mogla zameniti bez diranja ostatka
-// servisa: sada je to lokalni disk, a za zahtev 2.7 dolazi MinIO (task T-22) -
-// tada se pise nova implementacija ovog istog interfejsa i menja samo cmd/main.go.
+// servisa: u radu je MinIO object store (zahtev 2.7, minio.go), a lokalni disk
+// (local.go) ostaje za testove i lokalni rad bez Docker-a. Izbor se pravi samo u
+// cmd/main.go, na osnovu STORAGE_BACKEND.
 package storage
 
 import (

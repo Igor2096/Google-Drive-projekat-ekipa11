@@ -77,6 +77,27 @@ services:
       retries: 10
       start_period: 10s
 
+  # Object store za sadrzaj datoteka (zahtev 2.7). S3 API na 9000 samo u Docker
+  # mrezi; web konzola na 9001 objavljena je samo zbog razvoja/demonstracije.
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: google-drive-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    expose:
+      - "9000"
+    ports:
+      - "9001:9001" # web konzola (http://localhost:9001)
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   files-service:
     build: ./backend/files-service
     container_name: google-drive-files-service
@@ -94,6 +115,13 @@ services:
       USERS_QUOTA_FALLBACK_TTL: ${USERS_QUOTA_FALLBACK_TTL:-5m}
       MONGO_URI: ${MONGO_URI:-mongodb://mongodb:27017}
       FILES_DB_NAME: ${FILES_DB_NAME:-files_db}
+      # Sadrzaj datoteka je u MinIO-u (2.7)
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-files}
+      # Stari sadrzaj sa diska (pre MinIO-a) prenosi se u MinIO pri pokretanju.
       STORAGE_PATH: /data/files
       MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-52428800}
       ALLOWED_FILE_TYPES: ${ALLOWED_FILE_TYPES:-}
@@ -103,6 +131,8 @@ services:
     depends_on:
       mongodb:
         condition: service_started
+      minio:
+        condition: service_healthy
       users-service:
         condition: service_healthy
 
@@ -159,3 +189,4 @@ volumes:
   files_data:
   gateway_certs:
   users_certs:
+  minio_data:
