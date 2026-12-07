@@ -10,6 +10,9 @@ const defaultStorageQuotaBytes int64 = 1 << 30
 
 type Config struct {
 	Port                     string
+	TLSEnabled               bool
+	TLSCertFile              string
+	TLSKeyFile               string
 	MongoURI                 string
 	MongoDatabase            string
 	DefaultStorageQuota      int64
@@ -63,6 +66,9 @@ func LoadConfig() (Config, error) {
 	}
 	return Config{
 		Port:                     getEnv("PORT", "8081"),
+		TLSEnabled:               getBoolEnv("TLS_ENABLED", false),
+		TLSCertFile:              getEnv("TLS_CERT_FILE", "certs/users.crt"),
+		TLSKeyFile:               getEnv("TLS_KEY_FILE", "certs/users.key"),
 		MongoURI:                 getEnv("MONGO_URI", "mongodb://localhost:27017"),
 		MongoDatabase:            getEnv("MONGO_DB", "google_drive"),
 		DefaultStorageQuota:      quota,
@@ -83,6 +89,18 @@ func LoadConfig() (Config, error) {
 			AppURL:   getEnv("APP_BASE_URL", "http://localhost:4200"),
 		},
 	}, nil
+}
+
+func getBoolEnv(key string, fallback bool) bool {
+	value := getEnv(key, "")
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
 
 func passwordMaxAgeFromEnv() (time.Duration, error) {

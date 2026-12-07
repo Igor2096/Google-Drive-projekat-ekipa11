@@ -14,3 +14,17 @@ func TestPositiveInt64Env(t *testing.T) {
 		t.Fatal("nulta kvota mora biti odbijena")
 	}
 }
+
+func TestLoadConfigReadsTLSFromEnvironment(t *testing.T) {
+	t.Setenv("TLS_ENABLED", "true")
+	t.Setenv("TLS_CERT_FILE", "/certs/custom.crt")
+	t.Setenv("TLS_KEY_FILE", "/certs/custom.key")
+
+	config, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !config.TLSEnabled || config.TLSCertFile != "/certs/custom.crt" || config.TLSKeyFile != "/certs/custom.key" {
+		t.Fatalf("TLS konfiguracija nije ucitana: %+v", config)
+	}
+}
