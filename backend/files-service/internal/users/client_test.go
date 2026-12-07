@@ -76,6 +76,17 @@ func TestNewTLSClientRejectsMissingCertificate(t *testing.T) {
 	}
 }
 
+func TestQuotaTLSHandshakeFailureIsUnavailable(t *testing.T) {
+	// Server koristi sertifikat kome obican HTTP klijent ne veruje.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+
+	_, err := NewClient(srv.URL, time.Second).Quota(context.Background(), "x")
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("TLS greska mora biti predstavljena kao nedostupan Users servis, dobijeno %v", err)
+	}
+}
+
 func TestQuotaUserNotFound(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusBadRequest} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
