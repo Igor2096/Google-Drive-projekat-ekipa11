@@ -91,7 +91,23 @@ func main() {
 		adminQuotaRequestsHandler,
 	)
 
-	log.Printf("Users servis radi na portu %s; MongoDB baza: %s", config.Port, config.MongoDatabase)
+	server := &http.Server{
+		Addr:              ":" + config.Port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
-	log.Fatal(http.ListenAndServe(":"+config.Port, mux))
+	if config.TLSEnabled {
+		if err := ensureTLSCertificate(config.TLSCertFile, config.TLSKeyFile); err != nil {
+			log.Fatal("TLS sertifikat nije dostupan: ", err)
+		}
+		log.Printf("Users servis radi preko HTTPS-a na portu %s; MongoDB baza: %s", config.Port, config.MongoDatabase)
+		log.Fatal(server.ListenAndServeTLS(config.TLSCertFile, config.TLSKeyFile))
+	}
+
+	log.Printf("Users servis radi preko HTTP-a na portu %s; MongoDB baza: %s", config.Port, config.MongoDatabase)
+	log.Fatal(server.ListenAndServe())
 }

@@ -7,11 +7,14 @@ package users
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 )
 
@@ -43,6 +46,25 @@ func NewClient(baseURL string, timeout time.Duration) *Client {
 		baseURL: baseURL,
 		http:    &http.Client{Timeout: timeout},
 	}
+}
+
+// NewTLSClient pravi HTTPS klijent koji veruje samo sertifikatu Users servisa
+// prosleđenom kroz Docker volume. Ne koristi InsecureSkipVerify.
+func NewTLSClient(baseURL string, timeout time.Duration, caFile string) (*Client, error) {
+	pemData, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("citanje Users CA sertifikata: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemData) {
+		return nil, errors.New("Users CA sertifikat nije validan PEM")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return &Client{
+		baseURL: baseURL,
+		http:    &http.Client{Timeout: timeout, Transport: transport},
+	}, nil
 }
 
 // Quota dohvata kvotu korisnika sinhrono - Files servis ceka odgovor

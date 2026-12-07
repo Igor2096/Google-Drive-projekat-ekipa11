@@ -168,6 +168,27 @@ func TestPublicUserRoutesNeedNoToken(t *testing.T) {
 	}
 }
 
+func TestUsersServiceUnavailableReturnsBadGateway(t *testing.T) {
+	// Zatvaramo pomocni server da ostane poznata adresa na kojoj vise niko ne slusa.
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	usersURL := backend.URL
+	backend.Close()
+
+	cfg := config{
+		UsersURL:         usersURL,
+		FilesURL:         usersURL,
+		NotificationsURL: usersURL,
+		JWTSecret:        testSecret,
+	}
+	h := newRouter(cfg)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/users/login", nil))
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status %d, ocekivano %d kada Users servis nije dostupan", rec.Code, http.StatusBadGateway)
+	}
+}
+
 // --- CORS ---
 
 func TestCORSOnlyForAllowedOrigins(t *testing.T) {

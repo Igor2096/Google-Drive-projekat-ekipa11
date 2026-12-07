@@ -39,9 +39,12 @@ services:
       dockerfile: Dockerfile
     container_name: google-drive-users-service
     expose:
-      - "8081"
+      - "8443"
     environment:
-      PORT: 8081
+      PORT: 8443
+      TLS_ENABLED: ${USERS_TLS_ENABLED:-true}
+      TLS_CERT_FILE: ${USERS_TLS_CERT_FILE:-/certs/users.crt}
+      TLS_KEY_FILE: ${USERS_TLS_KEY_FILE:-/certs/users.key}
       MONGO_URI: mongodb://mongodb:27017
       MONGO_DB: ${MONGO_DB:-google_drive}
       DEFAULT_STORAGE_QUOTA_BYTES: ${DEFAULT_STORAGE_QUOTA_BYTES:-1073741824}
@@ -65,6 +68,14 @@ services:
     depends_on:
       - mongodb
       - mailpit
+    volumes:
+      - users_certs:/certs
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO- https://localhost:8443/health > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   files-service:
     build: ./backend/files-service
@@ -73,7 +84,8 @@ services:
       - "8082"
     environment:
       FILES_SERVICE_PORT: 8082
-      USERS_SERVICE_URL: http://users-service:8081
+      USERS_SERVICE_URL: https://users-service:8443
+      USERS_TLS_CA_FILE: ${USERS_TLS_CA_FILE:-/certs/users/users.crt}
       MONGO_URI: ${MONGO_URI:-mongodb://mongodb:27017}
       FILES_DB_NAME: ${FILES_DB_NAME:-files_db}
       STORAGE_PATH: /data/files
@@ -81,9 +93,12 @@ services:
       ALLOWED_FILE_TYPES: ${ALLOWED_FILE_TYPES:-}
     volumes:
       - files_data:/data/files
+      - users_certs:/certs/users:ro
     depends_on:
-      - mongodb
-      - users-service
+      mongodb:
+        condition: service_started
+      users-service:
+        condition: service_healthy
 
   notifications-service:
     build:
@@ -110,7 +125,8 @@ services:
       - "${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
     environment:
       GATEWAY_PORT: ${GATEWAY_PORT:-8080}
-      USERS_SERVICE_URL: http://users-service:8081
+      USERS_SERVICE_URL: https://users-service:8443
+      USERS_TLS_CA_FILE: ${USERS_TLS_CA_FILE:-/certs/users/users.crt}
       FILES_SERVICE_URL: http://files-service:8082
       NOTIFICATIONS_SERVICE_URL: http://notifications-service:8083
       JWT_SECRET: ${JWT_SECRET}
@@ -122,13 +138,18 @@ services:
       TLS_KEY_FILE: /certs/gateway.key
     volumes:
       - gateway_certs:/certs # samopotpisan sertifikat, pravi se pri prvom pokretanju
+      - users_certs:/certs/users:ro
     depends_on:
-      - users-service
-      - files-service
-      - notifications-service
+      users-service:
+        condition: service_healthy
+      files-service:
+        condition: service_started
+      notifications-service:
+        condition: service_started
 
 volumes:
   mongodb_data:
   cassandra_data:
   files_data:
   gateway_certs:
+  users_certs:

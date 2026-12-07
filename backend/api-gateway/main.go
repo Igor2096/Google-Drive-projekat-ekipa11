@@ -8,6 +8,9 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -32,6 +35,7 @@ type config struct {
 	TLSEnabled       bool
 	TLSCertFile      string
 	TLSKeyFile       string
+	UsersTLSCAFile   string
 }
 
 func loadConfig() config {
@@ -47,6 +51,7 @@ func loadConfig() config {
 		TLSEnabled:       getEnv("TLS_ENABLED", "false") == "true",
 		TLSCertFile:      getEnv("TLS_CERT_FILE", "certs/gateway.crt"),
 		TLSKeyFile:       getEnv("TLS_KEY_FILE", "certs/gateway.key"),
+		UsersTLSCAFile:   getEnv("USERS_TLS_CA_FILE", ""),
 	}
 }
 
@@ -89,7 +94,10 @@ func newRouter(cfg config) http.Handler {
 		_, _ = w.Write([]byte("API gateway radi"))
 	})
 
-	users := createProxy(cfg.UsersURL, "/api/users")
+	users, err := createProxyWithTLS(cfg.UsersURL, "/api/users", cfg.UsersTLSCAFile)
+	if err != nil {
+		log.Fatalf("HTTPS veza ka Users servisu: %v", err)
+	}
 
 	// Javne rute Users servisa: registracija, potvrda mejla, prijava, OTP,
 	// reset lozinke i magicni link. Sve sto nije navedeno ispod je javno.
@@ -117,16 +125,47 @@ func newRouter(cfg config) http.Handler {
 }
 
 func createProxy(serviceURL, prefix string) http.Handler {
+	proxy, err := createProxyWithTLS(serviceURL, prefix, "")
+	if err != nil {
+		log.Fatalf("ne mogu da napravim proxy: %v", err)
+	}
+	return proxy
+}
+
+// createProxyWithTLS pravi proxy koji proverava sertifikat internog servisa.
+// Prazan caFile koristi sistemska CA pravila, a neprazan putanju do internog CA/sertifikata.
+func createProxyWithTLS(serviceURL, prefix, caFile string) (http.Handler, error) {
 	target, err := url.Parse(serviceURL)
 	if err != nil {
-		log.Fatalf("neispravan URL servisa %q: %v", serviceURL, err)
+		return nil, fmt.Errorf("neispravan URL servisa %q: %w", serviceURL, err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	if target.Scheme == "https" && caFile != "" {
+		transport, err := tlsTransport(caFile)
+		if err != nil {
+			return nil, err
+		}
+		proxy.Transport = transport
+	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		log.Printf("servis %s nije dostupan: %v", target.Host, err)
 		http.Error(w, "Servis trenutno nije dostupan", http.StatusBadGateway)
 	}
-	return http.StripPrefix(prefix, proxy)
+	return http.StripPrefix(prefix, proxy), nil
+}
+
+func tlsTransport(caFile string) (*http.Transport, error) {
+	pemData, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("citanje CA sertifikata %q: %w", caFile, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemData) {
+		return nil, fmt.Errorf("CA sertifikat %q nije validan PEM", caFile)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return transport, nil
 }
 
 // onlyMethod propusta samo jedan HTTP metod.
