@@ -36,6 +36,7 @@ type config struct {
 	TLSCertFile      string
 	TLSKeyFile       string
 	UsersTLSCAFile   string
+	FilesTLSCAFile   string
 }
 
 func loadConfig() config {
@@ -52,6 +53,7 @@ func loadConfig() config {
 		TLSCertFile:      getEnv("TLS_CERT_FILE", "certs/gateway.crt"),
 		TLSKeyFile:       getEnv("TLS_KEY_FILE", "certs/gateway.key"),
 		UsersTLSCAFile:   getEnv("USERS_TLS_CA_FILE", ""),
+		FilesTLSCAFile:   getEnv("FILES_TLS_CA_FILE", ""),
 	}
 }
 
@@ -118,7 +120,12 @@ func newRouter(cfg config) http.Handler {
 	mux.Handle("/api/users/admin/quota-requests", admin)
 	mux.Handle("/api/users/admin/quota-requests/", admin)
 
-	mux.Handle("/api/files/", authMiddleware(cfg.JWTSecret, createProxy(cfg.FilesURL, "/api/files")))
+	// Files servis slusa preko HTTPS-a (T-51); gateway veruje samo njegovom sertifikatu.
+	files, err := createProxyWithTLS(cfg.FilesURL, "/api/files", cfg.FilesTLSCAFile)
+	if err != nil {
+		log.Fatalf("HTTPS veza ka Files servisu: %v", err)
+	}
+	mux.Handle("/api/files/", authMiddleware(cfg.JWTSecret, files))
 	mux.Handle("/api/notifications/", authMiddleware(cfg.JWTSecret, createProxy(cfg.NotificationsURL, "/api/notifications")))
 
 	return mux

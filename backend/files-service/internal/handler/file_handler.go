@@ -26,6 +26,9 @@ func (h *FileHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /files/{id}", h.uploadNewVersion)
 	mux.HandleFunc("PATCH /files/{id}", h.rename)
 	mux.HandleFunc("GET /files/{id}/verify", h.verify)
+	// Preuzimanje i pregled (1.9)
+	mux.HandleFunc("GET /files/{id}", h.metadata)
+	mux.HandleFunc("GET /files/{id}/content", h.content)
 }
 
 // Koliko multipart zahteva sme da stane u memoriju; ostatak Go sam sprema

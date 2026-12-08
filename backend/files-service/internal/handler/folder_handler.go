@@ -102,14 +102,15 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, service.ErrInvalidName), errors.Is(err, service.ErrInvalidID):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrFileNotFound):
+	case errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrFileNotFound),
+		errors.Is(err, service.ErrContentMissing):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, service.ErrForbidden), errors.Is(err, service.ErrUnknownUser):
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, service.ErrQuotaExceeded):
 		// 507 Insufficient Storage - korisnik je popunio svoju kvotu (2.5)
 		writeError(w, http.StatusInsufficientStorage, err.Error())
-	case errors.Is(err, service.ErrFileTypeNotAllowed):
+	case errors.Is(err, service.ErrFileTypeNotAllowed), errors.Is(err, service.ErrPreviewNotSupported):
 		// 415 Unsupported Media Type - tip sadrzaja nije na beloj listi (2.18)
 		writeError(w, http.StatusUnsupportedMediaType, err.Error())
 	case errors.Is(err, service.ErrUsersUnavailable):

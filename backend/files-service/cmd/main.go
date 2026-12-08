@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -37,22 +38,29 @@ func main() {
 	}
 	cancel()
 
-	fileStore, err := storage.NewLocal(cfg.StoragePath)
-	if err != nil {
-		log.Fatalf("skladiste za datoteke: %v", err)
-	}
-	log.Printf("sadrzaj datoteka se cuva u %q", cfg.StoragePath)
+	fileStore := openStorage(cfg)
 
 	folderRepo := repository.NewFolderRepository(database, cfg.DBTimeout)
 	fileRepo := repository.NewFileRepository(database, cfg.DBTimeout)
-	usersClient := users.NewClient(cfg.UsersServiceURL, cfg.UsersTimeout)
-	if cfg.UsersTLSCAFile != "" {
-		usersClient, err = users.NewTLSClient(cfg.UsersServiceURL, cfg.UsersTimeout, cfg.UsersTLSCAFile)
-		if err != nil {
-			log.Fatalf("TLS konfiguracija za Users servis: %v", err)
-		}
+	// Klijent ka Users servisu sa mehanizmima otpornosti (2.6.1 - 2.6.4).
+	usersClient, err := users.New(users.Options{
+		BaseURL:          cfg.UsersServiceURL,
+		CAFile:           cfg.UsersTLSCAFile,
+		ClientTimeout:    cfg.UsersTimeout,
+		RequestTimeout:   cfg.UsersRequestTimeout,
+		BreakerFailures:  cfg.UsersBreakerFailures,
+		BreakerOpenFor:   cfg.UsersBreakerOpenFor,
+		QuotaFallbackTTL: cfg.UsersQuotaFallbackTTL,
+	})
+	if err != nil {
+		log.Fatalf("klijent za Users servis: %v", err)
 	}
-	log.Printf("kvota se proverava kod Users servisa na %s", cfg.UsersServiceURL)
+	log.Printf("kvota se proverava kod Users servisa na %s (timeout poziva %s, breaker posle %d gresaka)",
+		cfg.UsersServiceURL, cfg.UsersRequestTimeout, cfg.UsersBreakerFailures)
+	// Promene zauzeca koje nisu stigle do Users servisa salju se kad on proradi.
+	flushCtx, stopFlush := context.WithCancel(context.Background())
+	defer stopFlush()
+	usersClient.StartPendingFlusher(flushCtx, 10*time.Second)
 
 	folderSvc := service.NewFolderService(folderRepo, fileRepo)
 	fileSvc := service.NewFileService(folderRepo, fileRepo, fileStore, usersClient, cfg.AllowedTypes)
@@ -78,8 +86,20 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("files-service slusa na portu %s", cfg.Port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if cfg.TLSEnabled {
+			// T-51: Files servis slusa preko HTTPS-a; gateway ga zove sa https://.
+			if err := ensureTLSCertificate(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+				log.Fatalf("TLS sertifikat: %v", err)
+			}
+			srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+			log.Printf("files-service slusa na portu %s (HTTPS)", cfg.Port)
+			err = srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			log.Printf("files-service slusa na portu %s (HTTP)", cfg.Port)
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}
 	}()
@@ -92,4 +112,40 @@ func main() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
 	_ = srv.Shutdown(shutdownCtx)
+}
+
+// openStorage bira gde se cuva sadrzaj datoteka (zahtev 2.7).
+// "minio" - object store (podrazumevano u Docker-u); "local" - disk, za rad bez Docker-a.
+func openStorage(cfg config.Config) storage.Storage {
+	if cfg.StorageBackend == "local" {
+		local, err := storage.NewLocal(cfg.StoragePath)
+		if err != nil {
+			log.Fatalf("skladiste za datoteke: %v", err)
+		}
+		log.Printf("sadrzaj datoteka se cuva na disku, u %q", cfg.StoragePath)
+		return local
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	store, err := storage.NewMinIO(ctx, storage.MinIOConfig{
+		Endpoint:  cfg.MinIOEndpoint,
+		AccessKey: cfg.MinIOAccessKey,
+		SecretKey: cfg.MinIOSecretKey,
+		Bucket:    cfg.MinIOBucket,
+		UseSSL:    cfg.MinIOUseSSL,
+	})
+	if err != nil {
+		log.Fatalf("MinIO: %v", err)
+	}
+	log.Printf("sadrzaj datoteka se cuva u MinIO-u (%s, bucket %q)", cfg.MinIOEndpoint, cfg.MinIOBucket)
+
+	// Datoteke otpremljene pre MinIO-a su na disku - prenose se jednom.
+	moved, err := storage.MigrateLocalToMinIO(ctx, cfg.StoragePath, store)
+	if err != nil {
+		log.Printf("UPOZORENJE: prenos starog sadrzaja u MinIO nije zavrsen: %v", err)
+	} else if moved > 0 {
+		log.Printf("preneto %d starih datoteka sa diska u MinIO", moved)
+	}
+	return store
 }

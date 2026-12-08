@@ -374,14 +374,17 @@ func (s *FileService) ownedFile(ctx context.Context, ownerID, fileID string) (*m
 //
 // Namerno NE obara zahtev ako poziv ne uspe: datoteka je u tom trenutku vec
 // sacuvana i korisniku bi bilo vraceno "greska" za nesto sto je proslo.
-// Posledica je da zauzece moze da zaostane za stvarnim stanjem; ispravno
-// resenje je ponavljanje poziva preko reda poruka (outbox), sto izlazi iz
-// obima ovog sprinta. Zato se neuspeh bar glasno loguje.
+// Ako Users nije dostupan, klijent pamti promenu i salje je kada Users
+// proradi (fallback, 2.6.3 - vidi users/fallback.go), pa se zauzece ne gubi.
 func (s *FileService) reportStorageChange(ctx context.Context, ownerID string, delta int64) {
 	if delta == 0 {
 		return
 	}
-	if err := s.quotas.AddUsedStorage(context.WithoutCancel(ctx), ownerID, delta); err != nil {
+	err := s.quotas.AddUsedStorage(context.WithoutCancel(ctx), ownerID, delta)
+	switch {
+	case errors.Is(err, users.ErrUnavailable):
+		log.Printf("Users nije dostupan - promena zauzeca korisnika %s (%+d B) ce biti poslata kasnije", ownerID, delta)
+	case err != nil:
 		log.Printf("UPOZORENJE: zauzece korisnika %s nije azurirano za %d bajtova: %v", ownerID, delta, err)
 	}
 }
@@ -407,6 +410,11 @@ func (s *FileService) checkQuota(ctx context.Context, ownerID string, needed int
 		return ErrUnknownUser
 	case err != nil:
 		return ErrUsersUnavailable
+	}
+	if quota.Stale {
+		// Fallback (2.6.3): Users ne odgovara, odluka se donosi na osnovu
+		// poslednje poznate kvote.
+		log.Printf("provera kvote korisnika %s na osnovu poslednje poznate vrednosti (Users nedostupan)", ownerID)
 	}
 	if needed > quota.AvailableStorage {
 		return ErrQuotaExceeded

@@ -77,6 +77,27 @@ services:
       retries: 10
       start_period: 10s
 
+  # Object store za sadrzaj datoteka (zahtev 2.7). S3 API na 9000 samo u Docker
+  # mrezi; web konzola na 9001 objavljena je samo zbog razvoja/demonstracije.
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: google-drive-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    expose:
+      - "9000"
+    ports:
+      - "9001:9001" # web konzola (http://localhost:9001)
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   files-service:
     build: ./backend/files-service
     container_name: google-drive-files-service
@@ -84,19 +105,45 @@ services:
       - "8082"
     environment:
       FILES_SERVICE_PORT: 8082
+      # HTTPS za sam Files servis (T-51); sertifikat se pravi u files_certs.
+      TLS_ENABLED: ${FILES_TLS_ENABLED:-true}
+      TLS_CERT_FILE: /certs/files.crt
+      TLS_KEY_FILE: /certs/files.key
       USERS_SERVICE_URL: https://users-service:8443
       USERS_TLS_CA_FILE: ${USERS_TLS_CA_FILE:-/certs/users/users.crt}
+      # Otpornost poziva ka Users servisu (2.6)
+      USERS_TIMEOUT: ${USERS_TIMEOUT:-3s}
+      USERS_REQUEST_TIMEOUT: ${USERS_REQUEST_TIMEOUT:-2s}
+      USERS_BREAKER_FAILURES: ${USERS_BREAKER_FAILURES:-3}
+      USERS_BREAKER_OPEN_FOR: ${USERS_BREAKER_OPEN_FOR:-15s}
+      USERS_QUOTA_FALLBACK_TTL: ${USERS_QUOTA_FALLBACK_TTL:-5m}
       MONGO_URI: ${MONGO_URI:-mongodb://mongodb:27017}
       FILES_DB_NAME: ${FILES_DB_NAME:-files_db}
+      # Sadrzaj datoteka je u MinIO-u (2.7)
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-files}
+      # Stari sadrzaj sa diska (pre MinIO-a) prenosi se u MinIO pri pokretanju.
       STORAGE_PATH: /data/files
       MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-52428800}
       ALLOWED_FILE_TYPES: ${ALLOWED_FILE_TYPES:-}
     volumes:
       - files_data:/data/files
+      - files_certs:/certs
       - users_certs:/certs/users:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO- https://localhost:8082/health > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     depends_on:
       mongodb:
         condition: service_started
+      minio:
+        condition: service_healthy
       users-service:
         condition: service_healthy
 
@@ -127,7 +174,8 @@ services:
       GATEWAY_PORT: ${GATEWAY_PORT:-8080}
       USERS_SERVICE_URL: https://users-service:8443
       USERS_TLS_CA_FILE: ${USERS_TLS_CA_FILE:-/certs/users/users.crt}
-      FILES_SERVICE_URL: http://files-service:8082
+      FILES_SERVICE_URL: https://files-service:8082
+      FILES_TLS_CA_FILE: /certs/files/files.crt
       NOTIFICATIONS_SERVICE_URL: http://notifications-service:8083
       JWT_SECRET: ${JWT_SECRET}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:4200}
@@ -139,11 +187,12 @@ services:
     volumes:
       - gateway_certs:/certs # samopotpisan sertifikat, pravi se pri prvom pokretanju
       - users_certs:/certs/users:ro
+      - files_certs:/certs/files:ro
     depends_on:
       users-service:
         condition: service_healthy
       files-service:
-        condition: service_started
+        condition: service_healthy
       notifications-service:
         condition: service_started
 
@@ -153,3 +202,5 @@ volumes:
   files_data:
   gateway_certs:
   users_certs:
+  files_certs:
+  minio_data:

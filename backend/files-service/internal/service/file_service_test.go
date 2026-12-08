@@ -50,6 +50,7 @@ func (f *fakeQuota) AddUsedStorage(_ context.Context, _ string, delta int64) err
 type fakeStorage struct {
 	objects map[string]string
 	failPut bool
+	gets    int // koliko puta je sadrzaj citan
 }
 
 func newFakeStorage() *fakeStorage { return &fakeStorage{objects: map[string]string{}} }
@@ -66,6 +67,7 @@ func (f *fakeStorage) Put(_ context.Context, key string, r io.Reader, _ int64, _
 	return nil
 }
 func (f *fakeStorage) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	f.gets++
 	content, ok := f.objects[key]
 	if !ok {
 		return nil, storage.ErrNotFound
