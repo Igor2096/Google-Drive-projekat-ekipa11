@@ -79,8 +79,21 @@ services:
 
   # Object store za sadrzaj datoteka (zahtev 2.7). S3 API na 9000 samo u Docker
   # mrezi; web konzola na 9001 objavljena je samo zbog razvoja/demonstracije.
+  # Zvanicna slika minio/minio vise ne postoji na Docker Hub-u (MinIO ju je
+  # povukao 2026), pa se koristi Chainguard build istog MinIO servera.
+  # Ta slika ne radi kao root (UID 65532) i nema shell, pa:
+  #  - minio-permissions jednom podesi vlasnika volumena,
+  #  - nema healthcheck-a; Files servis sam ceka MinIO (vise pokusaja pri startu).
+  minio-permissions:
+    image: busybox:1.37
+    container_name: google-drive-minio-permissions
+    command: ["chown", "-R", "65532:65532", "/data"]
+    volumes:
+      - minio_data:/data
+    restart: "no"
+
   minio:
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    image: cgr.dev/chainguard/minio:latest
     container_name: google-drive-minio
     command: server /data --console-address ":9001"
     environment:
@@ -92,15 +105,16 @@ services:
       - "9001:9001" # web konzola (http://localhost:9001)
     volumes:
       - minio_data:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+    restart: unless-stopped
+    depends_on:
+      minio-permissions:
+        condition: service_completed_successfully
 
   files-service:
     build: ./backend/files-service
     container_name: google-drive-files-service
+    # Ako MinIO ili Users kasne pri prvom pokretanju, servis se sam ponovo pokrene.
+    restart: unless-stopped
     expose:
       - "8082"
     environment:
@@ -143,7 +157,7 @@ services:
       mongodb:
         condition: service_started
       minio:
-        condition: service_healthy
+        condition: service_started
       users-service:
         condition: service_healthy
 
