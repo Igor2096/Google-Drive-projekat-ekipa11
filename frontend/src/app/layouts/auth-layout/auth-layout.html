@@ -1,8 +1,10 @@
-
 <div class="auth-layout">
-  <a class="auth-brand" routerLink="/">
-    ☁️ Disk
-  </a>
+  <header class="topbar">
+    <a class="brand" routerLink="/">
+      <app-icon name="cloud" [size]="36" class="brand-icon" />
+      <span>Disk</span>
+    </a>
+  </header>
 
   <main class="auth-content">
     <router-outlet />
